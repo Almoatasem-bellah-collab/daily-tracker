@@ -89,7 +89,7 @@ const V = {
     let note = '';
     if (!arch && Store.unsaved() && !(M.savedAt && iso(new Date(M.savedAt)) === today())) note += `<div class="box">You have entries that are not in a backup yet.<div class="acts"><button class="pri" data-a="save">Save backup</button></div></div>`;
     if (!arch && days >= 3) note += `<div class="box"><b>Entries from ${fd(iso(new Date(w)))} are only on this device.</b> Copy a file to your other device.<div class="acts"><a class="btn" href="#/move">How to copy</a></div></div>`;
-    return `<h2>${arch ? 'Archive' : 'Patients'}</h2>${note}<div class="acts">${arch ? '<a class="btn" href="#/">Back to patients</a>' : '<a class="btn pri" href="#/new">Add patient</a><a class="btn" href="#/archive">Archive</a>'}</div>${patients(arch).length > 5 || st.q ? `<input id="q" aria-label="Search by name" placeholder="Search by name" autocomplete="off" value="${E(st.q)}">` : ''}${ps.map(p => {
+    return `<h2>${arch ? 'Archive' : 'Patients'}</h2><div class="box" id="offbox" ${offline === 'no' ? '' : 'hidden'}><b>Not ready to work without internet.</b> Connect to the internet, close the app and open it again.</div>${note}<div class="acts">${arch ? '<a class="btn" href="#/">Back to patients</a>' : '<a class="btn pri" href="#/new">Add patient</a><a class="btn" href="#/archive">Archive</a>'}</div>${patients(arch).length > 5 || st.q ? `<input id="q" aria-label="Search by name" placeholder="Search by name" autocomplete="off" value="${E(st.q)}">` : ''}${ps.map(p => {
       const dd = idx(p).dates.filter(x => x <= today()), d = dd[dd.length - 1], left = pf(p, 'left');
       const out = d ? LIMF.filter(f => ['hi', 'lo', 'both'].includes(fl(p, d, f[0]))).map(f => f[1]) : [], un = d ? LIMF.filter(f => ['none', 'nc'].includes(fl(p, d, f[0]))).length : 0;
       return `<a class="pt" href="${url('p', p, 'review')}"><div><b dir="auto">${E(pf(p, 'name'))}</b><br><span class="u">${left ? E(`${left.how}, ${fd(left.date)}`) : pod(p, today())}</span></div><div><span class="u">Last entry</span><br>${d ? rel(d) : 'None yet'}</div><div><span class="u">Outside limits that day</span><br>${!d ? '–' : (out.join(', ') || (un ? '' : 'None')) + (un ? `${out.length ? '; ' : ''}${un} not checked` : '')}</div><div><span class="u">Plan items open</span><br>${plans(p, today()).filter(n => !n.done).length}</div></a>`;
@@ -173,10 +173,13 @@ const V = {
     return `<h2>Move data and back up</h2><p class="note">The same file does both. It holds full patient names and has no password, so delete it from both devices when you no longer need it.</p>
     <section><h3>Save a file from this device</h3><p>${M.savedAt ? `Last saved ${when(M.savedAt)}.` : 'Nothing saved yet.'} ${w ? `Entries since ${when(w)} are not known to be on your other device.` : ''}</p><div class="acts"><button class="pri" data-a="save">Save file</button>${M.savedN && M.savedN > M.copied ? '<button data-a="copied">I copied it to the other device</button>' : ''}</div><p class="note">It goes to this device's Downloads folder. Check that it is there. To copy it, connect the phone by USB cable, choose File transfer on the phone, and open its Download folder on the computer. Keep the last seven files and delete older ones.</p></section>
     <section><h3>Open a file from the other device, or a backup</h3><p>${M.lastIn ? `Last received: ${E(M.lastIn.name)}, saved ${when(M.lastIn.made)}.` : 'Nothing received yet.'}</p>${p?.error ? `<div class="box">${E(p.error)}</div>` : ''}${p?.twins?.length ? `<div class="box">Two patients have the same name: ${E(p.twins.join(', '))}. Check whether one was added on both devices.</div>` : ''}<input type="file" id="file" accept=".json,application/json" aria-label="Choose a file"></section>
-    <section><h3>This device</h3><p id="keep">Checking storage…</p><p class="u">App version ${VERSION}. Patient data is never sent anywhere by this app.</p></section>`;
+    <section><h3>This device</h3><p id="off">${OFF[offline]}</p><p id="keep">Checking storage…</p><p class="u">App version ${VERSION}. Patient data is never sent anywhere by this app.</p></section>`;
   }
 };
-const VERSION = '1.0 test';
+const VERSION = '1.1 test';
+let offline = 'wait';
+const OFF = { wait: 'Getting ready to work without internet…', yes: 'Ready to work without internet.', no: 'Not ready to work without internet. Connect, close the app and open it again.' };
+function setOffline(s) { offline = s; if ($('off')) $('off').textContent = OFF[s]; if ($('offbox')) $('offbox').hidden = s !== 'no'; }
 const limBad = f => { const l = get('L/' + f) || {}, a = nums(l.lo)[0], b = nums(l.hi)[0]; return (l.lo && a === undefined) || (l.hi && b === undefined) ? 'This is not a number, so it is ignored' : a !== undefined && b !== undefined && a >= b ? 'Low should be smaller than high' : ''; };
 const value = v => v === true ? 'Deleted' : v === false ? 'Not deleted' : v && typeof v === 'object' ? Object.entries(v).filter(x => x[0] !== 'gone' && x[1]).map(([k, x]) => k === 'lo' ? 'low ' + x : k === 'hi' ? 'high ' + x : isDate(x) ? fd(x) : x).join(', ') || '(empty)' : isDate(v) ? fd(v) : v || '(empty)';
 function describe(k) {
@@ -292,7 +295,8 @@ function events() {
 Store.state((s, err) => { const w = $('warn'); if (s === 'failed') w.textContent = 'NOT SAVED. Your last entries are not stored yet. Keep the app open' + (err?.name === 'QuotaExceededError' ? ' and free some space on this device.' : '. Trying again.'); else if (s === 'saved') w.textContent = ''; });
 
 async function updates() {
-  if (!('serviceWorker' in navigator)) return;
+  if (!('serviceWorker' in navigator)) return setOffline('no');
+  navigator.serviceWorker.ready.then(() => setOffline('yes'));
   const r = await navigator.serviceWorker.register('sw.js'), had = !!navigator.serviceWorker.controller;
   const offer = w => { if (!had || !w) return; const s = $('say'); clearTimeout(tid); s.textContent = 'A new version is ready.'; const b = document.createElement('button'); b.textContent = 'Update'; b.onclick = async () => { await Store.flush(); w.postMessage('update'); }; s.append(b); };
   offer(r.waiting); r.addEventListener('updatefound', () => { const w = r.installing; w.addEventListener('statechange', () => w.state === 'installed' && offer(w)); });
@@ -302,7 +306,7 @@ async function start() {
   // A second copy for testing two devices on one computer; only works on this computer's own address.
   const test = ['localhost', '127.0.0.1'].includes(location.hostname) ? new URLSearchParams(location.search).get('device') || '' : '', name = 'patient-tracker' + (test ? '-test-' + test : '');
   try { await Store.open(name); } catch (e) { $('main').innerHTML = '<h2>The records could not be opened</h2><p>Nothing was deleted. Close the app and open it again. If you use a private window, use a normal one.</p>'; return; }
-  events(); render(); updates().catch(() => {});
+  events(); render(); updates().catch(() => { if (offline !== 'yes') setOffline(navigator.serviceWorker?.controller ? 'yes' : 'no'); });
 }
 const busy = () => { $('main').innerHTML = '<h2>The app is already open</h2><p>It is open in another window or tab. Close that one, and this one will open by itself.</p>'; };
 if (navigator.locks) {
