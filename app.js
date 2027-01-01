@@ -11,13 +11,15 @@ const when = t => { const d = new Date(t); return `${fd(iso(d))} ${hm(d)}`; };
 
 // Fields: id, label, usual unit, phone keypad
 const VIT = [['bp', 'BP', 'mmHg', 'tel'], ['hr', 'HR', '/min'], ['spo2', 'SpO2', '%'], ['rr', 'RR', '/min'], ['temp', 'Temp', '°C'], ['cvp', 'CVP', 'cmH2O', 'tel']];
-const URI = [['uor', 'Urine per hour', 'ml/hr'], ['uot', 'Urine 24 hours', 'ml']], BAL = [['bl', 'Balance, Long', 'ml', 'tel'], ['bn', 'Balance, Night', 'ml', 'tel']];
+const URI = [['uor', 'Urine per hour', 'ml/hr'], ['uot', 'Urine 24 hours', 'ml']], BAL = [['bal', 'Balance', 'ml', 'tel']];
+// No longer asked, but amounts saved this way earlier stay visible.
+const OLDB = [['bl', 'Balance, Long', 'ml', 'tel'], ['bn', 'Balance, Night', 'ml', 'tel']];
 const LAB = [['hb', 'Hb', 'g/dL'], ['hct', 'HCT', '%'], ['plt', 'Platelets', '×10³/µL'], ['tlc', 'TLC', '×10³/µL'], ['inr', 'INR', ''], ['na', 'Na', 'mmol/L'], ['k', 'K', 'mmol/L'], ['creat', 'Creatinine', 'mg/dL'], ['urea', 'Urea', 'mg/dL'], ['got', 'SGOT', 'U/L'], ['gpt', 'SGPT', 'U/L'], ['alb', 'Albumin', 'g/dL'], ['bil', 'Bilirubin, total', 'mg/dL'], ['crp', 'CRP', 'mg/L'], ['rbs', 'Blood sugar', 'mg/dL', 'tel']];
 const ABG = [['ph', 'pH', ''], ['pco2', 'PCO2', 'mmHg'], ['po2', 'PO2', 'mmHg'], ['hco3', 'HCO3', 'mmol/L']];
 const GCS = [['gcs', 'GCS', '']];
 const EXM = [['con', 'Conscious level'], ['chest', 'Chest'], ['abd', 'Abdomen'], ['ul', 'Upper limbs'], ['ll', 'Lower limbs'], ['wound', 'Wound']], SUP = [['vent', 'Ventilation'], ['feed', 'Feeding'], ['fluid', 'Fluids']];
 const BLD = [['rbc', 'RBCs'], ['ffp', 'Plasma'], ['pltu', 'Platelets given'], ['bo', 'Other blood products']], EVT = [['ev', 'Events']];
-const LIMF = [...VIT, ...URI, ...GCS, ...LAB, ...ABG], ALL = [...LIMF, ...BAL, ...EXM, ...SUP, ...BLD, ...EVT];
+const LIMF = [...VIT, ...URI, ...GCS, ...LAB, ...ABG], ALL = [...LIMF, ...BAL, ...OLDB, ...EXM, ...SUP, ...BLD, ...EVT];
 const NAME = Object.fromEntries(ALL.map(f => [f[0], f[1]])), UNIT = Object.fromEntries(ALL.map(f => [f[0], f[2] || '']));
 const isLab = new Set(LAB.map(f => f[0])), isAbg = new Set(ABG.map(f => f[0])), isLim = new Set(LIMF.map(f => f[0])), isTxt = new Set([...EXM, ...SUP, ...BLD, ...EVT].map(f => f[0]));
 // Once per patient, in sections. yn, pn and bg are quick taps; nothing chosen means not recorded.
@@ -30,7 +32,7 @@ const INFOS = [
   ['Intraoperative', [['op', 'Intraoperative details', 'txt']]]];
 const INFO = INFOS.flatMap(s => s[1]);
 // Values that can be entered several times a day, each with its time. The rest have one value per day.
-const isTimed = new Set([...VIT, URI[0], ...GCS, ...LAB].map(f => f[0])), isDr = f => /^dr:[^:]+$/.test(f);
+const isTimed = new Set([...VIT, URI[0], ...BAL, ...GCS, ...LAB].map(f => f[0])), isDr = f => /^dr:[^:]+$/.test(f);
 const GROUPS = ['Antibiotics', 'Antiplatelets', 'Anticoagulant', 'B blockers', 'Diuretics', 'Others', 'Infusions'];
 const unit = f => get('U/' + f) || UNIT[f] || '';
 const WORD = { hi: '▲ High', lo: '▼ Low', both: '▲▼ High and low', nc: '? Not checked', none: '', '': '' }, MARK = { hi: ' ▲', lo: ' ▼', both: ' ▲▼', nc: ' ?', none: '', '': '' };
@@ -110,7 +112,7 @@ const place = l => !l ? '' : l.loc === 'Other' ? (l.name || '').trim() || 'Other
 const full = (pid, d) => { const l = locAt(pid, d); return !l || l.loc === 'SICU'; };
 // Outside SICU only vitals, labs and drains are asked, but a group that already has values that day is never hidden.
 const groups = (pid, d) => allGroups(pid, d).filter(([t, fs]) => full(pid, d) || WARD.has(t) || fs.some(f => vals(pid, d, f[0]).length));
-const allGroups = (pid, d) => [['Vitals', VIT], ['Urine and balance', [...URI, ...BAL]], ['Drains', drains(pid, d)], ['Labs', LAB], ['ABG', ABG], ['Examination', [...GCS, ...EXM]], ['Support', SUP], ['Blood products', BLD], ['Events', EVT]];
+const allGroups = (pid, d) => [['Vitals', VIT], ['Urine and balance', [...URI, ...BAL, ...OLDB.filter(f => vals(pid, d, f[0]).length)]], ['Drains', drains(pid, d)], ['Labs', LAB], ['ABG', ABG], ['Examination', [...GCS, ...EXM]], ['Support', SUP], ['Blood products', BLD], ['Events', EVT]];
 const patients = left => [...I.keys()].filter(p => get(`P/${p}/x`) !== true && pf(p, 'name') && !!pf(p, 'left') === left).sort((a, b) => pf(a, 'name').localeCompare(pf(b, 'name')));
 function drugs(pid) {
   return items(pid, 'm').filter(m => m.name).map(m => {
@@ -181,10 +183,10 @@ const V = {
   },
 
   enter(pid, d) {
-    const t = entry(pid, d), ts = times(pid, d), yn = add(d, -1), lacking = full(pid, yn) && idx(pid).dates.includes(yn) && !vals(pid, yn, 'bn').length, R0 = idx(pid).R, key = f => `P/${pid}/d/${d}/${f}`;
+    const t = entry(pid, d), ts = times(pid, d), yn = add(d, -1), R0 = idx(pid).R, key = f => `P/${pid}/d/${d}/${f}`;
     const old = f => { const p = prev(pid, d, f); return p ? `${cell(pid, p, f)}<br><span class="u">${ago(d, p)}</span>` : '–'; };
     const row = (n, u, mid, field) => `<div class="cmp"><span>${E(n)}<br><span class="u">${E(u)}</span></span><span class="y">${mid}</span><div>${field}</div></div>`;
-    const daily = ([id, n, , mode]) => row(n, [unit(id) || 'ml', 'once a day'].join(', '), old(id), inp(key(id), { label: n, mode: mode || 'decimal', f: id }) + mark(pid, d, id));
+    const daily = ([id, n, , mode]) => OLDB.some(f => f[0] === id) ? row(n, 'ml, saved earlier', '', inp(key(id), { label: n, mode, f: id })) : row(n, [unit(id) || 'ml', 'once a day'].join(', '), old(id), inp(key(id), { label: n, mode: mode || 'decimal', f: id }) + mark(pid, d, id));
     // One box per value for this entry's time. Two appear only if both devices saved the same time.
     const boxes = (D, f, n, mode, on) => { const a = (R0[D]?.[f] || []).filter(r => r.at === t && (!on || r.on === on)), live = a.filter(r => r.x.trim()); return (live.length ? live : a.length ? a.slice(0, 1) : [{ rid: fresh(D, f) }]).map(r => inp(r.rid === 'd' ? `P/${pid}/d/${D}/${f}` : `P/${pid}/r/${D}/${f}/${r.rid}`, { o: r.rid === 'd' ? '' : 'x', at: t, on, label: n, mode, f }) + `<span class="f ${fl1(f, r.x || '')}" data-mark="${f}">${on ? drainNote(pid, D, f, on, t, r.x) : WORD[fl1(f, r.x || '')]}</span>`).join(''); };
     const fresh = (D, f) => { const id = t ? 't' + t.replace(':', '') : '0'; return (R0[D]?.[f] || []).some(r => r.rid === id) ? newId() : id; };
@@ -197,7 +199,7 @@ const V = {
     const one = f => isTxt.has(f[0]) ? long(f) : isTimed.has(f[0]) ? timed(f) : daily(f);
     return `<h2>Enter ${rel(d)}</h2>${dateBar(pid, 'enter', d)}<div class="pick" role="group" aria-label="Entry time"><b>Time</b><div class="chips">${[...new Set([...ts, t])].sort().map(x => `<button data-a="ent" data-v="${x}" aria-pressed="${x === t}">${x || 'No time'}</button>`).join('')}<button data-a="newent">+ New time</button></div></div>
     <p class="note">${ts.includes(t) ? `Changing the entry of <b>${t || 'no time'}</b>.` : `New entry${t ? ` at <b>${t}</b>` : ''}. It is saved as you type.`} <button class="lnk" data-a="settime">${t ? 'Change time' : 'Set the time'}</button></p>
-    <p class="note"><b dir="auto">${E(place(locAt(pid, d))) || 'Place not recorded'}</b>${full(pid, d) ? '' : ': vitals, labs, drains and plan'}. <a href="${url('p', pid, 'details')}">Change place</a></p>${lacking ? `<div class="box"><label>Balance, Night of ${fd(yn)}${inp(`P/${pid}/d/${yn}/bn`, { mode: 'tel', label: `Balance, Night of ${fd(yn)}` })}</label></div>` : ''}<p class="note">The middle column is the last value before this one.</p>${groups(pid, d).map(([h, fs]) => h === 'Drains' ? (drains(pid, dd).length ? `<section><h3>Drains</h3>${drainBox()}</section>` : '') : fs.length ? `<section><h3>${h}</h3>${h === 'ABG' ? abg() : fs.map(one).join('')}</section>` : '').join('')}${photoBox(pid, d, true)}${planBox(pid, d)}<div class="acts"><a class="btn pri" href="${url('p', pid, 'review', d)}">Review this day</a></div>`;
+    <p class="note"><b dir="auto">${E(place(locAt(pid, d))) || 'Place not recorded'}</b>${full(pid, d) ? '' : ': vitals, labs, drains and plan'}. <a href="${url('p', pid, 'details')}">Change place</a></p><p class="note">The middle column is the last value before this one.</p>${groups(pid, d).map(([h, fs]) => h === 'Drains' ? (drains(pid, dd).length ? `<section><h3>Drains</h3>${drainBox()}</section>` : '') : fs.length ? `<section><h3>${h}</h3>${h === 'ABG' ? abg() : fs.map(one).join('')}</section>` : '').join('')}${photoBox(pid, d, true)}${planBox(pid, d)}<div class="acts"><a class="btn pri" href="${url('p', pid, 'review', d)}">Review this day</a></div>`;
   },
 
   review(pid, d0, sub = 'now') {
@@ -267,7 +269,7 @@ const V = {
     <section><h3>This device</h3><p id="off">${OFF[offline]}</p><p id="keep">Checking storage…</p><p class="u">App version ${VERSION}. Patient data is never sent anywhere by this app.</p></section>`;
   }
 };
-const VERSION = '1.4 test';
+const VERSION = '1.5 test';
 let offline = 'wait';
 const OFF = { wait: 'Getting ready to work without internet…', yes: 'Ready to work without internet.', no: 'Not ready to work without internet. Connect, close the app and open it again.' };
 function setOffline(s) { offline = s; if ($('off')) $('off').textContent = OFF[s]; if ($('offbox')) $('offbox').hidden = s !== 'no'; }
