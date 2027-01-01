@@ -25,7 +25,7 @@ input,textarea,select{width:100%;min-height:44px;font-size:16px;background:var(-
 input[type=file]{padding:10px}textarea{resize:vertical;min-height:60px;display:block;field-sizing:content}
 section{border-top:2px solid var(--ink);padding:14px 0 22px}
 .pick{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:space-between;max-width:560px}.pick b{font-weight:500}.chips{display:flex;flex-wrap:wrap;gap:6px}.chips button{min-width:56px}.chips [aria-pressed=true]{background:var(--teal);color:#fff;border-color:var(--link);font-weight:600}
-.grid+.acts{margin-top:16px}
+.grid+.acts{margin-top:16px}[hidden]{display:none!important}.grow{flex:1!important}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.wide{grid-column:1/-1}
 label{display:block;font-weight:500}
 .f{font-size:14px;font-weight:600;display:block}.f:empty{display:none}.hi,.both{color:var(--high)}.lo{color:var(--low)}.nc{color:var(--mute)}
