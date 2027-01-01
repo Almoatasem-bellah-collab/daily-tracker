@@ -20,7 +20,14 @@ const BLD = [['rbc', 'RBCs'], ['ffp', 'Plasma'], ['pltu', 'Platelets given'], ['
 const LIMF = [...VIT, ...URI, ...GCS, ...LAB, ...ABG], ALL = [...LIMF, ...BAL, ...EXM, ...SUP, ...BLD, ...EVT];
 const NAME = Object.fromEntries(ALL.map(f => [f[0], f[1]])), UNIT = Object.fromEntries(ALL.map(f => [f[0], f[2] || '']));
 const isLab = new Set(LAB.map(f => f[0])), isAbg = new Set(ABG.map(f => f[0])), isLim = new Set(LIMF.map(f => f[0])), isTxt = new Set([...EXM, ...SUP, ...BLD, ...EVT].map(f => f[0]));
-const INFO = [['name', 'Full name'], ['age', 'Age'], ['doa', 'Date of admission', 'date'], ['opd', 'Operation date', 'date'], ['dx', 'Diagnosis', 'txt'], ['allergy', 'Allergies', 'txt'], ['hx', 'History of this admission', 'txt'], ['mhx', 'Medical history', 'txt'], ['shx', 'Surgical history', 'txt'], ['pre', 'Investigations before the operation', 'txt'], ['op', 'Operation details', 'txt']];
+// Once per patient, in sections. yn, pn and bg are quick taps; nothing chosen means not recorded.
+const OPT = { yn: ['Yes', 'No'], pn: ['Positive', 'Negative'], bg: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] };
+const INFOS = [
+  ['Patient', [['name', 'Full name'], ['age', 'Age'], ['doa', 'Date of admission', 'date'], ['opd', 'Operation date', 'date'], ['dx', 'Diagnosis', 'txt'], ['allergy', 'Allergies', 'txt'], ['blood', 'Blood group', 'bg']]],
+  ['History', [['dm', 'DM', 'yn'], ['htn', 'HTN', 'yn'], ['hx', 'History of this admission', 'txt'], ['mhx', 'Medical history', 'txt'], ['shx', 'Surgical history', 'txt']]],
+  ['Pre-operative investigations', [['hbv', 'HBV', 'pn'], ['hcv', 'HCV', 'pn'], ['hiv', 'HIV', 'pn'], ['pre', 'Other investigations', 'txt']]],
+  ['Intraoperative', [['op', 'Intraoperative details', 'txt']]]];
+const INFO = INFOS.flatMap(s => s[1]);
 const GROUPS = ['Antibiotics', 'Antiplatelets', 'Anticoagulant', 'B blockers', 'Diuretics', 'Others', 'Infusions'];
 const unit = f => get('U/' + f) || UNIT[f] || '';
 const WORD = { hi: '▲ High', lo: '▼ Low', both: '▲▼ High and low', nc: '? Not checked', none: '', '': '' }, MARK = { hi: ' ▲', lo: ' ▼', both: ' ▲▼', nc: ' ?', none: '', '': '' };
@@ -77,6 +84,8 @@ function inp(k, o = {}) {
   if (o.type === 'date' || o.type === 'time') return `<input type="${o.type}" ${a} value="${E(v)}">`;
   return `<input ${a} ${o.mode ? `inputmode="${o.mode}"` : ''} dir="auto" autocomplete="off" spellcheck="false" value="${E(v)}">`;
 }
+const TAP = 'Tap a choice again to clear it. Nothing chosen means not recorded.';
+const chips = (f, n, t, v, key) => `<div class="pick" role="group" aria-label="${n}"><b>${n}</b><div class="chips">${OPT[t].map(o => `<button type="button" data-a="chip" data-id="${f}" ${key ? `data-key="${key}"` : ''} data-v="${o}" aria-pressed="${o === v}">${o}</button>`).join('')}</div></div>`;
 const mark = (pid, d, f) => { const g = fl(pid, d, f); return `<span class="f ${g}" data-mark="${f}">${WORD[g]}</span>`; };
 const dateBar = (pid, tab, d, sub) => `<div class="date"><a class="btn" href="${url('p', pid, tab, add(d, -1), sub)}" aria-label="Day before">‹</a><input type="date" id="pick" aria-label="Day" value="${d}" max="${today()}" data-tab="${tab}"><a class="btn" ${d < today() ? `href="${url('p', pid, tab, add(d, 1), sub)}"` : 'aria-disabled="true"'} aria-label="Day after">›</a></div>`;
 function planBox(pid, d) {
@@ -95,7 +104,11 @@ const V = {
       return `<a class="pt" href="${url('p', p, 'review')}"><div><b dir="auto">${E(pf(p, 'name'))}</b><br><span class="u">${left ? E(`${left.how}, ${fd(left.date)}`) : pod(p, today())}</span></div><div><span class="u">Last entry</span><br>${d ? rel(d) : 'None yet'}</div><div><span class="u">Outside limits that day</span><br>${!d ? '–' : (out.join(', ') || (un ? '' : 'None')) + (un ? `${out.length ? '; ' : ''}${un} not checked` : '')}</div><div><span class="u">Plan items open</span><br>${plans(p, today()).filter(n => !n.done).length}</div></a>`;
     }).join('') || `<p class="note">${st.q ? 'No name matches.' : arch ? 'No patients in the archive.' : 'No patients yet. Add the first one, or open a file from your other device under Move data.'}</p>`}`;
   },
-  new() { return `<h2>Add patient</h2><form data-f="patient"><div class="grid"><div class="wide"><label for="nn">Full name</label><input id="nn" dir="auto" autocomplete="off" required></div><div><label for="na">Age</label><input id="na" inputmode="numeric" autocomplete="off"></div><div><label for="nd">Date of admission</label><input id="nd" type="date"></div><div><label for="no">Operation date</label><input id="no" type="date"></div><div class="wide"><label for="nx">Diagnosis</label><textarea id="nx" dir="auto"></textarea></div><div class="wide"><label for="nl">Allergies</label><textarea id="nl" dir="auto" placeholder="Write None if you asked and there are none"></textarea></div></div><div class="acts"><button class="pri">Add patient</button><a class="btn" href="#/">Cancel</a></div></form>`; },
+  new() {
+    st.nw = {};
+    const one = ([f, n, t]) => OPT[t] ? chips(f, n, t, '') : `<div class="${t === 'txt' || f === 'name' ? 'wide' : ''}"><label for="n-${f}">${n}</label>${t === 'txt' ? `<textarea id="n-${f}" dir="auto" rows="2" autocomplete="off" spellcheck="false" ${f === 'allergy' ? 'placeholder="Write None if you asked and there are none"' : ''}></textarea>` : `<input id="n-${f}" ${t === 'date' ? 'type="date"' : `dir="auto" autocomplete="off" ${f === 'age' ? 'inputmode="numeric"' : ''}`} ${f === 'name' ? 'required' : ''}>`}</div>`;
+    return `<h2>Add patient</h2><p class="note">Only the name is needed now. You can fill in the rest later under Details. ${TAP}</p><form data-f="patient">${INFOS.map(([t, fs]) => `<section><h3>${t}</h3><div class="grid">${fs.map(one).join('')}</div></section>`).join('')}<div class="acts"><button class="pri">Add patient</button><a class="btn" href="#/">Cancel</a></div></form>`;
+  },
 
   enter(pid, d) {
     const yn = add(d, -1), night = [['bn', 'Balance'], ...items(pid, 's').filter(s => !s.out || yn <= s.out).map(s => [`dr:${s.id}:N`, s.name + ' drain'])], lacking = idx(pid).dates.includes(yn) ? night.filter(f => !vals(pid, yn, f[0]).length) : [];
@@ -135,7 +148,7 @@ const V = {
     const dc = drugs(pid).flatMap(m => [...m.x.map((x, i) => ({ d: x.date, t: `${m.name}: ${i ? 'changed to ' : 'started, '}${[x.dose, x.freq].filter(Boolean).join(' ') || 'dose not recorded'}${x.time ? ' at ' + x.time : ''}` })), ...(m.stop ? [{ d: m.stop, t: `${m.name}: stopped` }] : [])]).filter(x => x.d === d || x.d === add(d, -1));
     const cu = items(pid, 'c').filter(c => c.sample && (c.status !== 'Result received' || (c.rdate || c.date) >= add(d, -2))), im = items(pid, 'i').filter(i => i.type && i.date >= add(d, -2) && i.date <= d);
     const sec = (t, a) => `<section><h3>${t}</h3><ul>${a.join('') || '<li>None</li>'}</ul></section>`;
-    return `${seg}<h2>${rel(d)}</h2>${bar}${late}${all.includes(d) ? '' : '<div class="box">Nothing is entered for this day.</div>'}<div class="two"><section><h3>Outside your limits</h3><ul>${out.map(row).join('') || (none.length ? '' : `<li>${LIMF.some(H) ? 'None' : 'No values entered'}</li>`)}${none.length ? `<li><b>No limits set, so not checked:</b> ${none.map(f => `${f[1]} ${E(show(pid, d, f[0]))}`).join('; ')}<br><a href="#/limits">Set limits</a></li>` : ''}</ul></section>${back.length ? sec('Back inside your limits', back.map(row)) : ''}${planBox(pid, d)}${sec('Findings that changed', fx.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span><br><span class="u" dir="auto">${was(f)}</span></li>`))}${sec('Drugs changed this day or the day before', dc.map(x => `<li>${E(x.t)} <span class="u">${fd(x.d)}</span></li>`))}${once.length ? sec('Events and blood products', once.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span></li>`)) : ''}${cu.length ? sec('Cultures', cu.map(c => `<li><b>${E(c.sample)}:</b> ${E(c.status || 'Sent')} <span class="u">sent ${fd(c.date)}</span>${c.result ? `<br><span dir="auto">${E(c.result)}</span>` : ''}</li>`)) : ''}${im.length ? sec('Recent reports', im.map(i => `<li><b>${E(i.type)}</b> <span class="u">${fd(i.date)}</span><br><span dir="auto">${E(i.text)}</span></li>`)) : ''}<section><h3>Not recorded this day</h3><p>${E(miss.map(f => f[1]).join('; ')) || 'Nothing missing'}</p></section></div>`;
+    return `${seg}<h2>${rel(d)}</h2>${bar}${late}${all.includes(d) ? '' : '<div class="box">Nothing is entered for this day.</div>'}<div class="two"><section><h3>Outside your limits</h3><ul>${out.map(row).join('') || (none.length ? '' : `<li>${LIMF.some(H) ? 'None' : 'No values entered'}</li>`)}${none.length ? `<li><b>No limits set, so not checked:</b> ${none.map(f => `${f[1]} ${E(show(pid, d, f[0]))}`).join('; ')}<br><a href="#/limits">Set limits</a></li>` : ''}</ul></section>${back.length ? sec('Back inside your limits', back.map(row)) : ''}${planBox(pid, d)}${sec('Findings that changed', fx.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span><br><span class="u" dir="auto">${was(f)}</span></li>`))}${sec('Drugs changed this day or the day before', dc.map(x => `<li>${E(x.t)} <span class="u">${fd(x.d)}</span></li>`))}${once.length ? sec('Events and blood products', once.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span></li>`)) : ''}${cu.length ? sec('Cultures', cu.map(c => `<li><b>${E(c.sample)}:</b> ${c.status === 'Result received' ? 'result received' : 'waiting for the result'} <span class="u">sent ${fd(c.date)}</span>${c.result ? `<br><span dir="auto">${E(c.result)}</span>` : ''}</li>`)) : ''}${im.length ? sec('Recent reports', im.map(i => `<li><b>${E(i.type)}</b> <span class="u">${fd(i.date)}</span><br><span dir="auto">${E(i.text)}</span></li>`)) : ''}<section><h3>Not recorded this day</h3><p>${E(miss.map(f => f[1]).join('; ')) || 'Nothing missing'}</p></section></div>`;
   },
 
   drugs(pid) {
@@ -150,7 +163,7 @@ const V = {
 
   details(pid) {
     const left = pf(pid, 'left');
-    return `<h2>Patient details</h2><div class="grid">${INFO.map(([f, n, t]) => `<div class="${t === 'txt' || f === 'name' ? 'wide' : ''}"><label for="i-P/${pid}/f/${f}">${n}</label>${inp(`P/${pid}/f/${f}`, { type: t, label: n })}</div>`).join('')}</div>
+    return `<h2>Patient details</h2><p class="note">${TAP}</p>${INFOS.map(([t0, fs]) => `<section><h3>${t0}</h3><div class="grid">${fs.map(([f, n, t]) => OPT[t] ? chips(f, n, t, pf(pid, f), `P/${pid}/f/${f}`) : `<div class="${t === 'txt' || f === 'name' ? 'wide' : ''}"><label for="i-P/${pid}/f/${f}">${n}</label>${inp(`P/${pid}/f/${f}`, { type: t, label: n })}</div>`).join('')}</div></section>`).join('')}
     <section><h3>Drains</h3>${items(pid, 's').map(s => `<div class="grid"><label>Site${inp(`P/${pid}/s/${s.id}/name`, { label: 'Drain site' })}</label><label>Removed on${inp(`P/${pid}/s/${s.id}/out`, { type: 'date', label: `${s.name} removed on` })}</label><div class="acts"><button data-a="delitem" data-id="s/${s.id}">Never had this drain</button></div></div>`).join('')}<form class="row" data-f="drain"><input id="ns" aria-label="New drain site" placeholder="Add a drain site" autocomplete="off"><button aria-label="Add drain site">+</button></form></section>
     <section><h3>Cultures</h3>${items(pid, 'c').map(c => `<div class="carry"><div class="grid"><label>Sample${inp(`P/${pid}/c/${c.id}/sample`, { label: 'Sample' })}</label><label>Sent on${inp(`P/${pid}/c/${c.id}/date`, { type: 'date', label: 'Sent on' })}</label><label>Status<select data-k="P/${pid}/c/${c.id}/status">${['Sent', 'Result received'].map(s => `<option ${s === c.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label><label>Result on${inp(`P/${pid}/c/${c.id}/rdate`, { type: 'date', label: 'Result on' })}</label><label class="wide">Result${inp(`P/${pid}/c/${c.id}/result`, { type: 'txt', label: 'Culture result' })}</label></div><div class="acts"><button data-a="delitem" data-id="c/${c.id}">Delete culture</button></div></div>`).join('')}<div class="acts"><button data-a="culture">Add culture</button></div></section>
     <section><h3>Radiology and echo reports</h3>${items(pid, 'i').map(c => `<div class="carry"><div class="grid"><label>Type${inp(`P/${pid}/i/${c.id}/type`, { label: 'Report type' })}</label><label>Date${inp(`P/${pid}/i/${c.id}/date`, { type: 'date', label: 'Report date' })}</label><label class="wide">Report${inp(`P/${pid}/i/${c.id}/text`, { type: 'txt', label: 'Report text' })}</label></div><div class="acts"><button data-a="delitem" data-id="i/${c.id}">Delete report</button></div></div>`).join('')}<div class="acts"><button data-a="report">Add report</button></div></section>
@@ -176,7 +189,7 @@ const V = {
     <section><h3>This device</h3><p id="off">${OFF[offline]}</p><p id="keep">Checking storage…</p><p class="u">App version ${VERSION}. Patient data is never sent anywhere by this app.</p></section>`;
   }
 };
-const VERSION = '1.1 test';
+const VERSION = '1.2 test';
 let offline = 'wait';
 const OFF = { wait: 'Getting ready to work without internet…', yes: 'Ready to work without internet.', no: 'Not ready to work without internet. Connect, close the app and open it again.' };
 function setOffline(s) { offline = s; if ($('off')) $('off').textContent = OFF[s]; if ($('offbox')) $('offbox').hidden = s !== 'no'; }
@@ -228,6 +241,7 @@ const P = (...a) => `P/${R.pid}/${a.join('/')}`;
 const gone = (k, t) => { save(k + '/del', true); again(); say(t, () => save(k + '/del', false)); };
 
 const act = {
+  chip(b) { const { id, key, v } = b.dataset, x = b.getAttribute('aria-pressed') === 'true' ? '' : v; if (key) save(key, x); else st.nw[id] = x; for (const c of b.parentNode.children) c.setAttribute('aria-pressed', c.dataset.v === x); },
   reading(b) { const id = b.dataset.id, d = R.day, base = P('r', d, id); if (!C.has(base + '/0')) { $('i-' + base + '/0-x').focus(); return say('Enter the first result, then add another'); } const rid = newId(); st.fresh = rid; save(`${base}/${rid}`, { x: '', at: d === today() ? hm(new Date()) : '' }); again(`i-${base}/${rid}-x`); },
   abg() { const d = R.day, rid = newId(); if (!(idx(R.pid).G[d] || []).length) return say('Enter the first ABG, then add another'); save(P('g', d, rid, 'at'), d === today() ? hm(new Date()) : '00:00'); again(`i-${P('g', d, rid, 'ph')}`); },
   same(b) { const k = P('d', R.day, b.dataset.id); save(k, show(R.pid, b.dataset.from, b.dataset.id)); $('i-' + k).value = get(k); say('Kept from ' + fd(b.dataset.from)); },
@@ -256,7 +270,7 @@ const act = {
 };
 const forms = {
   plan() { const t = $('newp').value.trim(); if (!t) return; const id = newId(); save(P('n', id, 'text'), t); save(P('n', id, 'since'), R.day || reviewDay()); again('newp'); },
-  patient() { const n = $('nn').value.trim(); if (!n) return; const id = newId(); const w = (f, v) => save(`P/${id}/f/${f}`, v.trim()); w('name', n); w('age', $('na').value); w('doa', $('nd').value); w('opd', $('no').value); w('dx', $('nx').value); w('allergy', $('nl').value); [['a-left', 'Left'], ['b-med', 'Mediastinal'], ['c-right', 'Right']].forEach(([s, t]) => save(`P/${id}/s/${s}/name`, t)); navigator.storage?.persist?.(); location.hash = url('p', id, 'enter'); },
+  patient() { if (!$('n-name').value.trim()) return; const id = newId(); for (const [f, , t] of INFO) save(`P/${id}/f/${f}`, OPT[t] ? st.nw[f] || '' : $('n-' + f).value.trim()); [['a-left', 'Left'], ['b-med', 'Mediastinal'], ['c-right', 'Right']].forEach(([s, t]) => save(`P/${id}/s/${s}/name`, t)); navigator.storage?.persist?.(); location.hash = url('p', id, 'enter'); },
   drug() { const id = newId(), n = $('dn').value.trim(); if (!n) return; save(P('m', id, 'name'), n); save(P('m', id, 'group'), $('dg').value); save(P('m', id, 'x-' + newId()), { date: $('ds').value, time: $('dt').value, dose: $('dd').value.trim(), freq: $('df').value.trim() }); st.add = false; again(); say('Drug added'); },
   change(f) { save(P('m', f.dataset.id, 'x-' + newId()), { date: $('ct').value, time: $('ch').value, dose: $('cd').value.trim(), freq: $('cf').value.trim() }); st.chg = ''; again(); say('Change saved'); },
   drain() { const t = $('ns').value.trim(); if (t) { save(P('s', newId(), 'name'), t); again('ns'); } },
@@ -288,7 +302,7 @@ function events() {
   addEventListener('hashchange', () => { st.open = st.chg = st.fresh = ''; st.add = false; if ($('dlg').open) $('dlg').close(); render(1); });
   addEventListener('resize', charts);
   let day = today();
-  document.addEventListener('visibilitychange', () => { if (document.hidden) Store.flush(); else if (day !== today()) { day = today(); render(); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) Store.flush(); else if (day !== today()) { day = today(); if (R.v !== 'new') render(); } });
   addEventListener('pagehide', () => Store.flush());
   addEventListener('beforeunload', e => { if (Store.busy()) { Store.flush(); e.preventDefault(); } });
 }
