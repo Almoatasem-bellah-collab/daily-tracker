@@ -1,0 +1,8 @@
+# Saved data files must never be uploaded
+*.json
+*.csv
+*.docx
+*.jpg
+*.jpeg
+*.pdf
+tests/
