@@ -29,6 +29,8 @@ const INFOS = [
   ['Pre-operative investigations', [['hbv', 'HBV', 'pn'], ['hcv', 'HCV', 'pn'], ['hiv', 'HIV', 'pn'], ['pre', 'Other investigations', 'txt']]],
   ['Intraoperative', [['op', 'Intraoperative details', 'txt']]]];
 const INFO = INFOS.flatMap(s => s[1]);
+// Values that can be entered several times a day, each with its time. The rest have one value per day.
+const isTimed = new Set([...VIT, URI[0], ...GCS, ...LAB].map(f => f[0])), isDr = f => /^dr:[^:]+$/.test(f);
 const GROUPS = ['Antibiotics', 'Antiplatelets', 'Anticoagulant', 'B blockers', 'Diuretics', 'Others', 'Infusions'];
 const unit = f => get('U/' + f) || UNIT[f] || '';
 const WORD = { hi: '▲ High', lo: '▼ Low', both: '▲▼ High and low', nc: '? Not checked', none: '', '': '' }, MARK = { hi: ' ▲', lo: ' ▼', both: ' ▲▼', nc: ' ?', none: '', '': '' };
@@ -43,26 +45,63 @@ function items(pid, kind) {
   for (const [k, [id, f]] of keys(pid, kind)) { if (!m.has(id)) m.set(id, { id }); m.get(id)[f] = C.get(k).v; }
   return [...m.values()].filter(x => x.del !== true).sort((a, b) => a.id < b.id ? -1 : 1);
 }
-const byTime = (a, b) => (a.at || '') < (b.at || '') ? -1 : (a.at || '') > (b.at || '') ? 1 : a.rid < b.rid ? -1 : 1;
+const tk = r => (r.on || '') + (r.at || '');
+const byTime = (a, b) => tk(a) < tk(b) ? -1 : tk(a) > tk(b) ? 1 : a.rid < b.rid ? -1 : 1;
 function idx(pid) {
   if (cache[pid]) return cache[pid];
-  const day = {}, R = {}, G = {}, D = d => day[d] ??= {};
-  for (const [k, [d, f]] of keys(pid, 'd')) { const v = C.get(k).v; if (String(v).trim()) D(d)[f] = [v]; }
-  for (const [k, [d, f, rid]] of keys(pid, 'r')) { const v = C.get(k).v; ((R[d] ??= {})[f] ??= []).push({ rid, x: v.x || '', at: v.at || '' }); }
+  const day = {}, R = {}, G = {}, X = {}, D = d => day[d] ??= {};
+  for (const [k, [d, f]] of keys(pid, 'd')) { const v = C.get(k).v; if (!String(v).trim()) continue; if (isTimed.has(f)) ((R[d] ??= {})[f] ??= []).push({ rid: 'd', x: v, at: '' }); else D(d)[f] = [v]; }
+  for (const [k, [d, f, rid]] of keys(pid, 'r')) { const v = C.get(k).v; ((R[d] ??= {})[f] ??= []).push({ rid, x: v.x || '', at: v.at || '', on: v.on || '' }); }
   for (const [k, [d, rid, f]] of keys(pid, 'g')) ((G[d] ??= {})[rid] ??= { rid })[f] = C.get(k).v;
-  for (const d in R) for (const f in R[d]) { R[d][f].sort(byTime); const v = R[d][f].map(r => r.x).filter(x => x.trim()); if (v.length) D(d)[f] = v; }
+  for (const d in R) for (const f in R[d]) { R[d][f].sort(byTime); const v = R[d][f].map(r => r.x).filter(x => x.trim()); if (v.length) D(d)[f] = isDr(f) ? v.slice(-1) : v; }
   for (const d in G) { G[d] = Object.values(G[d]).sort(byTime); for (const [f] of ABG) { const v = G[d].map(s => s[f] || '').filter(x => x.trim()); if (v.length) D(d)[f] = v; } }
-  return cache[pid] = { day, R, G, dates: Object.keys(day).sort() };
+  for (const p of items(pid, 'h')) if (p.img) { (X[p.date] ??= []).push(p); D(p.date).xr = ['photo']; }
+  for (const d in X) X[d].sort(byTime);
+  return cache[pid] = { day, R, G, X, dates: Object.keys(day).sort() };
 }
 const vals = (pid, d, f) => idx(pid).day[d]?.[f] || [];
 const show = (pid, d, f) => vals(pid, d, f).join(', ') || '–';
 const fl = (pid, d, f) => isLim.has(f) ? flag(vals(pid, d, f), get('L/' + f) || null, f === 'bp') : '';
 const cell = (pid, d, f) => { const g = fl(pid, d, f); return `<span class="${g}">${E(show(pid, d, f))}${MARK[g]}</span>`; };
 function prev(pid, d, f) { const ds = idx(pid).dates; for (let i = ds.length - 1; i >= 0; i--) if (ds[i] < d && vals(pid, ds[i], f).length) return ds[i]; return ''; }
+// One day's readings of a timed value that hold something, in time order.
+const reads = (pid, d, f) => (idx(pid).R[d]?.[f] || []).filter(r => r.x.trim());
+const abgs = (pid, d) => (idx(pid).G[d] || []).filter(s => ABG.some(([f]) => (s[f] || '').trim()));
+const fl1 = (f, x) => isLim.has(f) ? flag([x], get('L/' + f) || null, f === 'bp') : '';
+const cell1 = (f, x) => { const g = fl1(f, x); return `<span class="${g}">${E(x)}${MARK[g]}</span>`; };
+const last = (pid, d, f) => vals(pid, d, f).slice(-1)[0] || '–';
+// The value just before this entry: earlier the same day, or the last one of an earlier day.
+function before(pid, d, t, f) {
+  const a = (isAbg.has(f) ? abgs(pid, d).map(s => ({ at: s.at || '', x: s[f] || '' })).filter(r => r.x.trim()) : reads(pid, d, f)).filter(r => r.at < t).pop(); if (a) return { x: a.x, when: a.at || 'earlier today' };
+  const p = prev(pid, d, f); return p ? { x: last(pid, p, f), when: p === add(d, -1) ? 'day before' : fd(p) } : null;
+}
+const showT = (pid, d, f) => { const a = isAbg.has(f) ? abgs(pid, d).map(s => ({ at: s.at, x: s[f] || '' })).filter(r => r.x.trim()) : isTimed.has(f) ? reads(pid, d, f) : []; return a.length ? a.map(r => `${cell1(f, r.x)}${r.at ? ` <span class="u">${r.at}</span>` : ''}`).join(', ') : cell(pid, d, f); };
+// The times at which something was entered on a day. '' stands for values saved without a time.
+function times(pid, d) {
+  const i = idx(pid), s = new Set();
+  for (const f in i.R[d] || {}) if (!isDr(f)) for (const r of reads(pid, d, f)) s.add(r.at);
+  for (const D of [add(d, -1), d]) for (const f in i.R[D] || {}) if (isDr(f)) for (const r of reads(pid, D, f)) if (r.on === d) s.add(r.at);
+  for (const g of abgs(pid, d)) s.add(g.at || '');
+  return [...s].sort();
+}
+// Which drain day an entry's readings count for: where they already are, else what was chosen, else by the time.
+// A morning reading soon after 8:00 still closes the day before when that day has no closing reading yet.
+function drainFor(pid, d, t) {
+  const y = add(d, -1), dr = D => Object.keys(idx(pid).R[D] || {}).filter(isDr).flatMap(f => reads(pid, D, f));
+  for (const D of [y, d]) if (dr(D).some(r => r.on === d && r.at === t)) return D;
+  if (st.dd?.k === pid + d + t) return st.dd.v;
+  return t > '08:00' && t < '12:00' && dr(y).length && !dr(y).some(r => r.on === d && r.at >= '06:00') && !dr(d).length ? y : Core.drainDay(d, t);
+}
+function drainNote(pid, D, f, on, t, x) {
+  const a = reads(pid, D, f), me = on + t, p = a.filter(r => tk(r) < me).pop(), n = nums(x)[0], m = p && nums(p.x)[0];
+  if (!p || n === undefined || m === undefined) return '';
+  return n < m ? `Less than ${p.x} at ${p.at}. Check it, or was the drain emptied early?` : `+${Math.round((n - m) * 10) / 10} since ${p.at || 'the last reading'}`;
+}
 const ago = (d, p) => p === add(d, -1) ? 'day before' : fd(p);
 function drains(pid, d) {
-  return items(pid, 's').filter(s => !s.out || d <= s.out || vals(pid, d, `dr:${s.id}:L`).length || vals(pid, d, `dr:${s.id}:N`).length)
-    .flatMap(s => [[`dr:${s.id}:L`, `${s.name} drain, Long`, 'ml'], [`dr:${s.id}:N`, `${s.name} drain, Night`, 'ml']]);
+  // Long and Night are no longer asked, but amounts saved that way earlier stay visible.
+  return items(pid, 's').flatMap(s => [[`dr:${s.id}`, `${s.name} drain`, 'ml'], [`dr:${s.id}:L`, `${s.name} drain, Long`, 'ml'], [`dr:${s.id}:N`, `${s.name} drain, Night`, 'ml']]
+    .filter((f, i) => vals(pid, d, f[0]).length || (!i && (!s.out || d <= s.out))));
 }
 // Where the patient is: one entry per move, in force from its date. No entry means the full SICU questions.
 const locs = pid => keys(pid, 'l').map(([k, [d]]) => ({ k, d, ...C.get(k).v })).filter(x => x.loc).sort((a, b) => a.d < b.d ? -1 : 1);
@@ -83,11 +122,11 @@ const plans = (pid, d) => items(pid, 'n').filter(n => n.text && n.since <= d && 
 const pod = (pid, d) => { const o = pf(pid, 'opd'); if (!isDate(o)) return 'Operation date not recorded'; const n = between(o, d); return n < 0 ? `Operation on ${fd(o)}` : n === 0 ? 'Day of operation' : `Day ${n} after operation`; };
 
 // Building blocks
-const st = { open: '', chg: '', fresh: '', add: false, q: '', imp: null };
+const st = { open: '', chg: '', add: false, q: '', imp: null, ent: null, dd: null };
 let R = {};
 const url = (...a) => '#/' + a.filter(x => x !== undefined && x !== '').join('/');
 function inp(k, o = {}) {
-  const v = o.o ? (get(k) || {})[o.o] || '' : get(k), a = `id="i-${E(k)}${o.o ? '-' + o.o : ''}" data-k="${E(k)}" ${o.o ? `data-o="${o.o}"` : ''} ${o.f ? `data-fd="${o.f}"` : ''} aria-label="${E(o.label || '')}"`;
+  const v = o.o ? (get(k) || {})[o.o] || '' : get(k), a = `id="i-${E(k)}${o.o ? '-' + o.o : ''}" data-k="${E(k)}" ${o.at !== undefined ? `data-at="${o.at}"` : ''} ${o.on ? `data-on="${o.on}"` : ''} ${o.o ? `data-o="${o.o}"` : ''} ${o.f ? `data-fd="${o.f}"` : ''} aria-label="${E(o.label || '')}"`;
   if (o.type === 'txt') return `<textarea ${a} dir="auto" rows="2" autocomplete="off" spellcheck="false">${E(v)}</textarea>`;
   if (o.type === 'date' || o.type === 'time') return `<input type="${o.type}" ${a} value="${E(v)}">`;
   return `<input ${a} ${o.mode ? `inputmode="${o.mode}"` : ''} dir="auto" autocomplete="off" spellcheck="false" value="${E(v)}">`;
@@ -98,6 +137,29 @@ const mark = (pid, d, f) => { const g = fl(pid, d, f); return `<span class="f ${
 const dateBar = (pid, tab, d, sub) => `<div class="date"><a class="btn" href="${url('p', pid, tab, add(d, -1), sub)}" aria-label="Day before">‹</a><input type="date" id="pick" aria-label="Day" value="${d}" max="${today()}" data-tab="${tab}"><a class="btn" ${d < today() ? `href="${url('p', pid, tab, add(d, 1), sub)}"` : 'aria-disabled="true"'} aria-label="Day after">›</a></div>`;
 function planBox(pid, d) {
   return `<section><h3>Plan</h3><ul>${plans(pid, d).map(n => `<li class="row"><label class="chk"><input type="checkbox" data-done="${n.id}" ${n.done ? 'checked' : ''}><span dir="auto">${E(n.text)} <span class="u">since ${fd(n.since)}${n.done ? ', done ' + fd(n.done) : ''}</span></span></label><button data-a="delplan" data-id="${n.id}" aria-label="Delete plan item">×</button></li>`).join('')}</ul><form class="row" data-f="plan"><input id="newp" dir="auto" autocomplete="off" aria-label="New plan item" placeholder="Add a plan item"><button aria-label="Add plan item">+</button></form></section>`;
+}
+
+// The entry being filled: the one chosen, or today's latest if it is under an hour old, or a new one now.
+function entry(pid, d) {
+  const e = st.ent; if (e && e.pid === pid && e.d === d) return e.t;
+  const ts = times(pid, d), l = ts[ts.length - 1], now = hm(new Date()), min = x => x.slice(0, 2) * 60 + +x.slice(3);
+  const t = d === today() ? (l && l <= now && min(now) - min(l) < 60 ? l : now) : l || '';
+  st.ent = { pid, d, t, made: d === today() ? Date.now() : 0 }; return t;
+}
+// Photos: shown small, opened large. Pictures are read from this device after the page is drawn.
+const photos = (ps, edit) => `<div class="phs">${ps.map(p => `<div><button class="ph" data-a="photo" data-id="${p.id}" aria-label="Open X-ray, ${fd(p.date)} ${p.at || ''}"><img data-ph="${E(p.img)}" alt=""></button><span class="u">${fd(p.date)}${p.at ? ', ' + p.at : ''}</span>${edit ? `${inp(`P/${R.pid}/h/${p.id}/note`, { label: 'Note on this X-ray' }).replace('<input ', '<input placeholder="Note" ')}<button data-a="delphoto" data-id="${p.id}">Remove</button>` : p.note ? `<br><span dir="auto">${E(p.note)}</span>` : ''}</div>`).join('')}</div>`;
+const photoBox = (pid, d, edit) => `<section id="xr"><h3>X-ray</h3>${photos(idx(pid).X[d] || [], edit)}<div class="acts"><label class="btn">Add X-ray photo<input type="file" id="xray" accept="image/*" class="vh"></label></div></section>`;
+const urls = new Map();
+function pictures() {
+  const on = new Set([...document.querySelectorAll('[data-ph]')].map(i => i.dataset.ph));
+  for (const [k, u] of urls) if (!on.has(k)) { URL.revokeObjectURL(u); urls.delete(k); }
+  document.querySelectorAll('img[data-ph]').forEach(async i => { const k = i.dataset.ph; try { if (!urls.has(k)) { const b = await Store.photo(k); if (!b) throw 0; if (!urls.has(k)) urls.set(k, URL.createObjectURL(b)); } i.src = urls.get(k); } catch { i.replaceWith('Photo not on this device'); } });
+}
+// Make the picture smaller and save it again as a plain photo, which also drops the place and camera details.
+async function shrink(file) {
+  const b = await createImageBitmap(file), k = Math.min(1, 2000 / Math.max(b.width, b.height)), c = document.createElement('canvas');
+  c.width = Math.round(b.width * k); c.height = Math.round(b.height * k); c.getContext('2d').drawImage(b, 0, 0, c.width, c.height); b.close();
+  return new Promise((ok, no) => c.toBlob(x => x ? ok(x) : no(new Error('photo')), 'image/jpeg', .85));
 }
 
 const V = {
@@ -119,19 +181,23 @@ const V = {
   },
 
   enter(pid, d) {
-    const yn = add(d, -1), night = [...(full(pid, yn) ? [['bn', 'Balance']] : []), ...items(pid, 's').filter(s => !s.out || yn <= s.out).map(s => [`dr:${s.id}:N`, s.name + ' drain'])], lacking = idx(pid).dates.includes(yn) ? night.filter(f => !vals(pid, yn, f[0]).length) : [];
-    const col = f => { const p = prev(pid, d, f); return p ? `${cell(pid, p, f)}${p === yn ? '' : `<br><span class="u">${fd(p)}</span>`}` : '–'; };
-    const key = f => `P/${pid}/d/${d}/${f}`;
-    const one = f => {
-      const [id, n, , mode] = f, u = UNIT[id] === undefined ? f[2] : unit(id), lab = `<span>${E(n)}<br><span class="u">${E(u)}</span></span><span class="y">${col(id)}</span>`;
-      if (!isLab.has(id)) return `<div class="cmp">${lab}<div>${inp(key(id), { label: n, mode: mode || 'decimal', f: id })}${mark(pid, d, id)}</div></div>`;
-      const rs = (idx(pid).R[d]?.[id] || []).filter(r => r.rid === '0' || r.x.trim() || r.rid === st.fresh), list = rs.length ? rs : [{ rid: '0' }], k = r => `P/${pid}/r/${d}/${id}/${r.rid}`, plus = `<button data-a="reading" data-id="${id}" aria-label="Add another ${n} result">+</button>`;
-      if (list.length === 1) return `<div class="cmp">${lab}<div><div class="row">${inp(k(list[0]), { o: 'x', label: n, mode: mode || 'decimal', f: id })}${plus}</div>${mark(pid, d, id)}</div></div>`;
-      return `<div class="cmp">${lab}<div>${mark(pid, d, id)}</div>${list.map((r, i) => `<div class="rd wide"><label>Result ${i + 1}${inp(k(r), { o: 'x', label: `${n}, result ${i + 1}`, mode: mode || 'decimal', f: id })}</label><label>Time${inp(k(r), { o: 'at', type: 'time', label: `${n}, time of result ${i + 1}` })}</label>${i === list.length - 1 ? plus : '<span></span>'}</div>`).join('')}</div>`;
-    };
+    const t = entry(pid, d), ts = times(pid, d), yn = add(d, -1), lacking = full(pid, yn) && idx(pid).dates.includes(yn) && !vals(pid, yn, 'bn').length, R0 = idx(pid).R, key = f => `P/${pid}/d/${d}/${f}`;
+    const old = f => { const p = prev(pid, d, f); return p ? `${cell(pid, p, f)}<br><span class="u">${ago(d, p)}</span>` : '–'; };
+    const row = (n, u, mid, field) => `<div class="cmp"><span>${E(n)}<br><span class="u">${E(u)}</span></span><span class="y">${mid}</span><div>${field}</div></div>`;
+    const daily = ([id, n, , mode]) => row(n, [unit(id) || 'ml', 'once a day'].join(', '), old(id), inp(key(id), { label: n, mode: mode || 'decimal', f: id }) + mark(pid, d, id));
+    // One box per value for this entry's time. Two appear only if both devices saved the same time.
+    const boxes = (D, f, n, mode, on) => { const a = (R0[D]?.[f] || []).filter(r => r.at === t && (!on || r.on === on)), live = a.filter(r => r.x.trim()); return (live.length ? live : a.length ? a.slice(0, 1) : [{ rid: fresh(D, f) }]).map(r => inp(r.rid === 'd' ? `P/${pid}/d/${D}/${f}` : `P/${pid}/r/${D}/${f}/${r.rid}`, { o: r.rid === 'd' ? '' : 'x', at: t, on, label: n, mode, f }) + `<span class="f ${fl1(f, r.x || '')}" data-mark="${f}">${on ? drainNote(pid, D, f, on, t, r.x) : WORD[fl1(f, r.x || '')]}</span>`).join(''); };
+    const fresh = (D, f) => { const id = t ? 't' + t.replace(':', '') : '0'; return (R0[D]?.[f] || []).some(r => r.rid === id) ? newId() : id; };
+    const timed = ([id, n, , mode]) => { const b = before(pid, d, t, id); return row(n, unit(id), b ? `${cell1(id, b.x)}<br><span class="u">${b.when}</span>` : '–', boxes(d, id, n, mode || 'decimal')); };
+    const dd = drainFor(pid, d, t), closing = dd !== d;
+    const drain = ([id, n, u]) => { if (!isDr(id)) return row(n, 'ml, saved earlier', '', inp(`P/${pid}/d/${dd}/${id}`, { label: n, mode: 'decimal', f: id })); const a = reads(pid, dd, id).filter(r => tk(r) < d + t).pop(), p = a ? '' : prev(pid, dd, id); return row(n, u, a ? `${E(a.x)}<br><span class="u">${a.at}${a.on === d ? '' : ', ' + fd(a.on)}</span>` : p ? `${E(last(pid, p, id))}<br><span class="u">total ${fd(p)}</span>` : '–', boxes(dd, id, n, 'decimal', d)); };
+    const drainBox = () => `<p class="note">Write what the drain shows now. It counts from 8 AM to 8 AM, and the last reading is the day's total.</p>${closing || t < '12:00' ? `<div class="pick" role="group" aria-label="Count for"><b>Count for</b><div class="chips">${[yn, d].map(x => `<button data-a="dday" data-v="${x}" aria-pressed="${x === dd}">${fd(x)}${x === yn ? ', until 8 AM today' : ', from 8 AM'}</button>`.replace('today', d === today() ? 'today' : fd(d))).join('')}</div></div>` : ''}${closing ? `<p><b>These readings give the total for ${fd(yn)}.</b></p>` : ''}${drains(pid, dd).map(drain).join('')}`;
     const long = f => { const p = prev(pid, d, f[0]); return `<div class="carry"><b>${f[1]}</b>${p ? `<p><span class="u">${ago(d, p)}:</span> <span dir="auto">${E(show(pid, p, f[0]))}</span></p><div class="acts"><button data-a="same" data-id="${f[0]}" data-from="${p}">Same again</button></div>` : ''}${inp(key(f[0]), { type: 'txt', label: f[1] })}</div>`; };
-    const abg = () => { const sets = idx(pid).G[d] || [{ rid: '0' }], p = ABG.map(f => prev(pid, d, f[0])).filter(Boolean).sort().pop(); return `${p ? `<p class="note">${ago(d, p)}: ${ABG.map(f => `${f[1]} ${cell(pid, p, f[0])}`).join(', ')}</p>` : ''}${sets.map((s, i) => `<div class="abg"><label>${sets.length > 1 ? `Set ${i + 1}, time` : 'Time'}${inp(`P/${pid}/g/${d}/${s.rid}/at`, { type: 'time', label: `ABG set ${i + 1}, time` })}</label>${ABG.map(f => `<label>${f[1]} <span class="u">${E(unit(f[0]))}</span>${inp(`P/${pid}/g/${d}/${s.rid}/${f[0]}`, { label: `${f[1]}, set ${i + 1}`, mode: 'decimal', f: f[0] })}</label>`).join('')}</div>`).join('')}<p>${ABG.map(f => mark(pid, d, f[0]).replace('class="f', `data-pre="${f[1]} " class="f`)).join('')}</p><div class="acts"><button data-a="abg">Add another ABG</button></div>`; };
-    return `<h2>Enter ${rel(d)}</h2>${dateBar(pid, 'enter', d)}<p class="note"><b dir="auto">${E(place(locAt(pid, d))) || 'Place not recorded'}</b>${full(pid, d) ? '' : ': vitals, labs, drains and plan'}. <a href="${url('p', pid, 'details')}">Change place</a></p>${lacking.length ? `<div class="box"><b>Night values for ${fd(yn)}</b><div class="grid">${lacking.map(f => `<label>${E(f[1])}, Night${inp(`P/${pid}/d/${yn}/${f[0]}`, { mode: 'tel', label: `${f[1]}, Night of ${fd(yn)}` })}</label>`).join('')}</div></div>` : ''}<p class="note">The middle column is the day before, or the last day with a value. Night belongs to the day the shift started.</p>${groups(pid, d).map(([t, fs]) => fs.length ? `<section><h3>${t}</h3>${t === 'ABG' ? abg() : fs.map(f => isTxt.has(f[0]) ? long(f) : one(f)).join('')}</section>` : '').join('')}${planBox(pid, d)}<div class="acts"><a class="btn pri" href="${url('p', pid, 'review', d)}">Review this day</a></div>`;
+    const abg = () => { const all = idx(pid).G[d] || [], here = all.filter(s => (s.at || '') === t), id = t ? 't' + t.replace(':', '') : '0', sets = here.length ? here : [{ rid: all.some(s => s.rid === id) ? newId() : id }]; return sets.map(s => ABG.map(([f, n]) => { const b = before(pid, d, t, f); return row(n, unit(f), b ? `${cell1(f, b.x)}<br><span class="u">${b.when}</span>` : '–', inp(`P/${pid}/g/${d}/${s.rid}/${f}`, { at: t, label: n, mode: 'decimal', f }) + `<span class="f ${fl1(f, s[f] || '')}" data-mark="${f}">${WORD[fl1(f, s[f] || '')]}</span>`); }).join('')).join(''); };
+    const one = f => isTxt.has(f[0]) ? long(f) : isTimed.has(f[0]) ? timed(f) : daily(f);
+    return `<h2>Enter ${rel(d)}</h2>${dateBar(pid, 'enter', d)}<div class="pick" role="group" aria-label="Entry time"><b>Time</b><div class="chips">${[...new Set([...ts, t])].sort().map(x => `<button data-a="ent" data-v="${x}" aria-pressed="${x === t}">${x || 'No time'}</button>`).join('')}<button data-a="newent">+ New time</button></div></div>
+    <p class="note">${ts.includes(t) ? `Changing the entry of <b>${t || 'no time'}</b>.` : `New entry${t ? ` at <b>${t}</b>` : ''}. It is saved as you type.`} <button class="lnk" data-a="settime">${t ? 'Change time' : 'Set the time'}</button></p>
+    <p class="note"><b dir="auto">${E(place(locAt(pid, d))) || 'Place not recorded'}</b>${full(pid, d) ? '' : ': vitals, labs, drains and plan'}. <a href="${url('p', pid, 'details')}">Change place</a></p>${lacking ? `<div class="box"><label>Balance, Night of ${fd(yn)}${inp(`P/${pid}/d/${yn}/bn`, { mode: 'tel', label: `Balance, Night of ${fd(yn)}` })}</label></div>` : ''}<p class="note">The middle column is the last value before this one.</p>${groups(pid, d).map(([h, fs]) => h === 'Drains' ? (drains(pid, dd).length ? `<section><h3>Drains</h3>${drainBox()}</section>` : '') : fs.length ? `<section><h3>${h}</h3>${h === 'ABG' ? abg() : fs.map(one).join('')}</section>` : '').join('')}${photoBox(pid, d, true)}${planBox(pid, d)}<div class="acts"><a class="btn pri" href="${url('p', pid, 'review', d)}">Review this day</a></div>`;
   },
 
   review(pid, d0, sub = 'now') {
@@ -145,18 +211,20 @@ const V = {
       return `${seg}<h2>Four days up to ${rel(d)}</h2>${bar}${late}<p class="note">A dash means not recorded. Slide the table for earlier days.</p><div class="scroll"><table class="days"><thead><tr><th>Value</th>${ds.map(x => `<th>${fd(x)}</th>`).join('')}</tr></thead><tbody>${[...fs].map(([t, m]) => m.size ? `<tr class="g"><th>${t}</th><td colspan="4"></td></tr>${[...m.values()].map(f => `<tr><th>${E(f[1])}</th>${ds.map(x => `<td dir="auto">${cell(pid, x, f[0])}</td>`).join('')}</tr>`).join('')}` : '').join('')}</tbody></table></div>`;
     }
     if (sub === 'charts') {
-      const dr = drains(pid, d).filter(f => f[0].endsWith(':L')), fs = [...VIT, ...URI, ...LAB, ...ABG, ...dr].filter(f => { let n = 0; for (let i = 0; i < 7; i++) if (pts(pid, add(d, -i), f[0])) n++; return n > 1; });
+      const dr = drains(pid, d), fs = [...VIT, ...URI, ...LAB, ...ABG, ...dr].filter(f => { let n = 0; for (let i = 0; i < 7; i++) if (pts(pid, add(d, -i), f[0])) n++; return n > 1; });
       return `${seg}<h2>Seven days up to ${rel(d)}</h2>${bar}${late}<p class="note">The shaded band is inside your limits. A bar between two dots shows the lowest and highest value that day. A gap means not recorded.</p><div class="charts">${fs.map(f => `<div><h3>${E(f[1])}${f[0] === 'bp' ? ', upper' : ''} <span class="u">${E(unit(f[0]) || f[2] || '')}</span></h3><svg data-c="${E(f[0])}" data-d="${d}" role="img" aria-label="${E(f[1])}: ${E(Array.from({ length: 7 }, (_, i) => add(d, i - 6)).map(x => fd(x) + ' ' + show(pid, x, f[0])).join(', '))}"></svg></div>`).join('') || '<p>Charts appear when a value is recorded on at least two days.</p>'}</div>`;
     }
     const H = f => vals(pid, d, f[0]).length, G = f => fl(pid, d, f[0]), P = f => prev(pid, d, f[0]), bad = g => ['hi', 'lo', 'both'].includes(g);
-    const was = f => { const p = P(f); return p ? `${ago(d, p)} ${E(show(pid, p, f[0]))}` : 'no earlier value'; };
+    const was = f => { const p = P(f); return p ? `${ago(d, p)} ${E(isTimed.has(f[0]) || isAbg.has(f[0]) ? last(pid, p, f[0]) : show(pid, p, f[0]))}` : 'no earlier value'; };
     const out = LIMF.filter(f => bad(G(f)) || G(f) === 'nc'), back = LIMF.filter(f => H(f) && G(f) === '' && P(f) && bad(fl(pid, P(f), f[0]))), none = LIMF.filter(f => G(f) === 'none');
     const fx = [...EXM, ...SUP].filter(f => H(f) && P(f) && show(pid, d, f[0]) !== show(pid, P(f), f[0])), once = [...BLD, ...EVT].filter(H), miss = groups(pid, d).flatMap(g => g[1]).filter(f => !H(f) && !BLD.includes(f) && !EVT.includes(f));
-    const row = f => `<li><b>${f[1]}</b><br><span class="big">${cell(pid, d, f[0])}</span> <span class="u">${E(unit(f[0]))}, ${was(f)}</span></li>`;
+    const row = f => `<li><b>${f[1]}</b><br><span class="big">${showT(pid, d, f[0])}</span> <span class="u">${E(unit(f[0]))}, ${was(f)}</span></li>`;
     const dc = drugs(pid).flatMap(m => [...m.x.map((x, i) => ({ d: x.date, t: `${m.name}: ${i ? 'changed to ' : 'started, '}${[x.dose, x.freq].filter(Boolean).join(' ') || 'dose not recorded'}${x.time ? ' at ' + x.time : ''}` })), ...(m.stop ? [{ d: m.stop, t: `${m.name}: stopped` }] : [])]).filter(x => x.d === d || x.d === add(d, -1));
     const cu = items(pid, 'c').filter(c => c.sample && (c.status !== 'Result received' || (c.rdate || c.date) >= add(d, -2))), im = items(pid, 'i').filter(i => i.type && i.date >= add(d, -2) && i.date <= d);
+    const drLine = (D, f) => reads(pid, D, f).map(r => `${E(r.x)} <span class="u">${r.at}${r.on && r.on !== D ? ', ' + fd(r.on) : ''}</span>`).join(', ') || cell(pid, D, f);
+    const drs = [d, add(d, -1)].flatMap(D => drains(pid, D).filter(f => vals(pid, D, f[0]).length).map(f => `<li><b>${E(f[1])}, ${fd(D)}:</b> ${drLine(D, f[0])}</li>`)), drSec = drs.length ? `<section><h3>Drains, ml</h3><ul>${drs.join('')}</ul></section>` : '';
     const sec = (t, a) => `<section><h3>${t}</h3><ul>${a.join('') || '<li>None</li>'}</ul></section>`;
-    return `${seg}<h2>${rel(d)}</h2>${bar}${late}${all.includes(d) ? '' : '<div class="box">Nothing is entered for this day.</div>'}<div class="two"><section><h3>Outside your limits</h3><ul>${out.map(row).join('') || (none.length ? '' : `<li>${LIMF.some(H) ? 'None' : 'No values entered'}</li>`)}${none.length ? `<li><b>No limits set, so not checked:</b> ${none.map(f => `${f[1]} ${E(show(pid, d, f[0]))}`).join('; ')}<br><a href="#/limits">Set limits</a></li>` : ''}</ul></section>${back.length ? sec('Back inside your limits', back.map(row)) : ''}${planBox(pid, d)}${sec('Findings that changed', fx.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span><br><span class="u" dir="auto">${was(f)}</span></li>`))}${sec('Drugs changed this day or the day before', dc.map(x => `<li>${E(x.t)} <span class="u">${fd(x.d)}</span></li>`))}${once.length ? sec('Events and blood products', once.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span></li>`)) : ''}${cu.length ? sec('Cultures', cu.map(c => `<li><b>${E(c.sample)}:</b> ${c.status === 'Result received' ? 'result received' : 'waiting for the result'} <span class="u">sent ${fd(c.date)}</span>${c.result ? `<br><span dir="auto">${E(c.result)}</span>` : ''}</li>`)) : ''}${im.length ? sec('Recent reports', im.map(i => `<li><b>${E(i.type)}</b> <span class="u">${fd(i.date)}</span><br><span dir="auto">${E(i.text)}</span></li>`)) : ''}<section><h3>Not recorded this day</h3><p>${E(miss.map(f => f[1]).join('; ')) || 'Nothing missing'}</p></section></div>`;
+    return `${seg}<h2>${rel(d)}</h2>${bar}${late}${all.includes(d) ? '' : '<div class="box">Nothing is entered for this day.</div>'}<div class="two"><section><h3>Outside your limits</h3><ul>${out.map(row).join('') || (none.length ? '' : `<li>${LIMF.some(H) ? 'None' : 'No values entered'}</li>`)}${none.length ? `<li><b>No limits set, so not checked:</b> ${none.map(f => `${f[1]} ${E(show(pid, d, f[0]))}`).join('; ')}<br><a href="#/limits">Set limits</a></li>` : ''}</ul></section>${back.length ? sec('Back inside your limits', back.map(row)) : ''}${drSec}${(idx(pid).X[d] || []).length ? `<section><h3>X-ray</h3>${photos(idx(pid).X[d])}</section>` : ''}${planBox(pid, d)}${sec('Findings that changed', fx.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span><br><span class="u" dir="auto">${was(f)}</span></li>`))}${sec('Drugs changed this day or the day before', dc.map(x => `<li>${E(x.t)} <span class="u">${fd(x.d)}</span></li>`))}${once.length ? sec('Events and blood products', once.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span></li>`)) : ''}${cu.length ? sec('Cultures', cu.map(c => `<li><b>${E(c.sample)}:</b> ${c.status === 'Result received' ? 'result received' : 'waiting for the result'} <span class="u">sent ${fd(c.date)}</span>${c.result ? `<br><span dir="auto">${E(c.result)}</span>` : ''}</li>`)) : ''}${im.length ? sec('Recent reports', im.map(i => `<li><b>${E(i.type)}</b> <span class="u">${fd(i.date)}</span><br><span dir="auto">${E(i.text)}</span></li>`)) : ''}<section><h3>Not recorded this day</h3><p>${E(miss.map(f => f[1]).join('; ')) || 'Nothing missing'}</p></section></div>`;
   },
 
   drugs(pid) {
@@ -175,6 +243,7 @@ const V = {
     <section id="where"><h3>Where the patient is</h3><ul>${locs(pid).map((l, i, a) => `<li class="row"><span class="grow"><b dir="auto">${E(place(l))}</b> <span class="u">from ${fd(l.d)}</span></span>${a.length > 1 ? `<button data-a="delloc" data-k0="${l.k}" aria-label="Remove this place">×</button>` : ''}</li>`).join('') || '<li>Not recorded, so the full SICU questions are shown.</li>'}</ul><form data-f="move"><div class="grid"><label>Move to<select id="ml">${OPT.loc.map(p => `<option>${p}</option>`).join('')}</select></label><label>From<input id="md" type="date" required max="${today()}" value="${today()}"></label><label class="wide">Department, if Other<input id="mn" dir="auto" autocomplete="off"></label></div><div class="acts"><button>Save place</button></div></form><p class="note">SICU asks everything. Ward and Other ask for vitals, labs, drains and plan. Values already entered stay.</p></section>
     <section><h3>Drains</h3>${items(pid, 's').map(s => `<div class="grid"><label>Site${inp(`P/${pid}/s/${s.id}/name`, { label: 'Drain site' })}</label><label>Removed on${inp(`P/${pid}/s/${s.id}/out`, { type: 'date', label: `${s.name} removed on` })}</label><div class="acts"><button data-a="delitem" data-id="s/${s.id}">Never had this drain</button></div></div>`).join('')}<form class="row" data-f="drain"><input id="ns" aria-label="New drain site" placeholder="Add a drain site" autocomplete="off"><button aria-label="Add drain site">+</button></form></section>
     <section><h3>Cultures</h3>${items(pid, 'c').map(c => `<div class="carry"><div class="grid"><label>Sample${inp(`P/${pid}/c/${c.id}/sample`, { label: 'Sample' })}</label><label>Sent on${inp(`P/${pid}/c/${c.id}/date`, { type: 'date', label: 'Sent on' })}</label><label>Status<select data-k="P/${pid}/c/${c.id}/status">${['Sent', 'Result received'].map(s => `<option ${s === c.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label><label>Result on${inp(`P/${pid}/c/${c.id}/rdate`, { type: 'date', label: 'Result on' })}</label><label class="wide">Result${inp(`P/${pid}/c/${c.id}/result`, { type: 'txt', label: 'Culture result' })}</label></div><div class="acts"><button data-a="delitem" data-id="c/${c.id}">Delete culture</button></div></div>`).join('')}<div class="acts"><button data-a="culture">Add culture</button></div></section>
+    ${Object.keys(idx(pid).X).length ? `<section><h3>X-ray photos</h3>${photos(Object.keys(idx(pid).X).sort().reverse().flatMap(x => idx(pid).X[x]))}</section>` : ''}
     <section><h3>Radiology and echo reports</h3>${items(pid, 'i').map(c => `<div class="carry"><div class="grid"><label>Type${inp(`P/${pid}/i/${c.id}/type`, { label: 'Report type' })}</label><label>Date${inp(`P/${pid}/i/${c.id}/date`, { type: 'date', label: 'Report date' })}</label><label class="wide">Report${inp(`P/${pid}/i/${c.id}/text`, { type: 'txt', label: 'Report text' })}</label></div><div class="acts"><button data-a="delitem" data-id="i/${c.id}">Delete report</button></div></div>`).join('')}<div class="acts"><button data-a="report">Add report</button></div></section>
     <section><h3>Stop following this patient</h3>${left ? `<p>${E(left.how)}, ${fd(left.date)}. This patient is in the archive.</p><div class="acts"><button data-a="restore">Move back to patients</button><button class="bad" data-a="erase">Delete for good</button></div>` : `<form data-f="leave"><div class="grid"><label>Reason<select id="lh"><option>Transferred</option><option>Discharged</option><option>Died</option><option>Other</option></select></label><label>Date<input id="ld" type="date" required value="${today()}"></label></div><div class="acts"><button>Move to archive</button></div></form>`}</section>`;
   },
@@ -192,13 +261,13 @@ const V = {
       ${q.clash.length ? `<section><h3>Changed on both devices: choose one</h3>${q.clash.length > 3 ? '<div class="acts"><button data-a="newest">Use the newest for the rest</button></div>' : ''}${q.clash.map((c, i) => `<p dir="auto"><b>${E(describe(c.k))}</b></p><div class="clash">${[['l', 'This device', c.l], ['r', 'The file', c.r]].map(([s, t, x]) => `<button data-a="pick" data-i="${i}" data-v="${s}" aria-pressed="${p.pick[c.k] === s}"><span>${t}</span><span class="big" dir="auto">${E(value(x.v))}</span><span class="u">${when(x.t)}</span></button>`).join('')}</div>`).join('')}</section>` : ''}
       <div class="acts"><button class="pri" data-a="apply" ${left ? 'disabled' : ''}>${left ? `${left} still to choose` : 'Add to this device'}</button><button data-a="cancel">Cancel</button></div>`;
     }
-    return `<h2>Move data and back up</h2><p class="note">The same file does both. It holds full patient names and has no password, so delete it from both devices when you no longer need it.</p>
+    return `<h2>Move data and back up</h2><p class="note">The same file does both. It holds full patient names and X-ray photos, and has no password, so delete it from both devices when you no longer need it.</p>
     <section><h3>Save a file from this device</h3><p>${M.savedAt ? `Last saved ${when(M.savedAt)}.` : 'Nothing saved yet.'} ${w ? `Entries since ${when(w)} are not known to be on your other device.` : ''}</p><div class="acts"><button class="pri" data-a="save">Save file</button>${M.savedN && M.savedN > M.copied ? '<button data-a="copied">I copied it to the other device</button>' : ''}</div><p class="note">It goes to this device's Downloads folder. Check that it is there. To copy it, connect the phone by USB cable, choose File transfer on the phone, and open its Download folder on the computer. Keep the last seven files and delete older ones.</p></section>
     <section><h3>Open a file from the other device, or a backup</h3><p>${M.lastIn ? `Last received: ${E(M.lastIn.name)}, saved ${when(M.lastIn.made)}.` : 'Nothing received yet.'}</p>${p?.error ? `<div class="box">${E(p.error)}</div>` : ''}${p?.twins?.length ? `<div class="box">Two patients have the same name: ${E(p.twins.join(', '))}. Check whether one was added on both devices.</div>` : ''}<input type="file" id="file" accept=".json,application/json" aria-label="Choose a file"></section>
     <section><h3>This device</h3><p id="off">${OFF[offline]}</p><p id="keep">Checking storage…</p><p class="u">App version ${VERSION}. Patient data is never sent anywhere by this app.</p></section>`;
   }
 };
-const VERSION = '1.3 test';
+const VERSION = '1.4 test';
 let offline = 'wait';
 const OFF = { wait: 'Getting ready to work without internet…', yes: 'Ready to work without internet.', no: 'Not ready to work without internet. Connect, close the app and open it again.' };
 function setOffline(s) { offline = s; if ($('off')) $('off').textContent = OFF[s]; if ($('offbox')) $('offbox').hidden = s !== 'no'; }
@@ -207,9 +276,9 @@ const value = v => v === true ? 'Deleted' : v === false ? 'Not deleted' : v && t
 function describe(k) {
   const a = k.split('/'); if (a[0] !== 'P') return `${a[0] === 'L' ? 'Limits' : 'Unit'}: ${NAME[a[1]] || a[1]}`;
   const [, pid, kind, x, y, z] = a, n = pf(pid, 'name') || 'Patient', G = (kd, id, f) => get(`P/${pid}/${kd}/${id}/${f}`);
-  const drain = f => { const [, id, s] = f.split(':'); return `${G('s', id, 'name')} drain, ${s === 'L' ? 'Long' : 'Night'}`; };
-  const fld = { name: 'name', group: 'group', stop: 'stop date', del: 'removed', text: 'text', since: 'date', done: 'done', out: 'removed on', sample: 'sample', date: 'date', status: 'status', rdate: 'result date', result: 'result', type: 'type' };
-  return n + ': ' + (kind === 'f' ? (INFO.find(f => f[0] === x)?.[1] || 'leaving the unit') : kind === 'd' ? `${y.startsWith('dr:') ? drain(y) : NAME[y] || y}, ${fd(x)}` : kind === 'r' ? `${NAME[y]}, ${fd(x)}` : kind === 'g' ? `ABG ${NAME[z] || 'time'}, ${fd(x)}` : kind === 'm' ? `drug ${G('m', x, 'name')}, ${y.startsWith('x-') ? 'dose' : fld[y] || y}` : kind === 'l' ? `place from ${fd(x)}` : kind === 'x' ? 'deleted' : `${{ s: 'drain', c: 'culture', i: 'report', n: 'plan' }[kind]} ${G(kind, x, { s: 'name', c: 'sample', i: 'type', n: 'text' }[kind])}, ${fld[y] || y}`);
+  const drain = f => { const [, id, s] = f.split(':'); return `${G('s', id, 'name')} drain${s ? s === 'L' ? ', Long' : ', Night' : ''}`; };
+  const fld = { name: 'name', group: 'group', stop: 'stop date', del: 'removed', text: 'text', since: 'date', done: 'done', out: 'removed on', sample: 'sample', date: 'date', status: 'status', rdate: 'result date', result: 'result', type: 'type', note: 'note', img: 'picture', at: 'time' };
+  return n + ': ' + (kind === 'f' ? (INFO.find(f => f[0] === x)?.[1] || 'leaving the unit') : kind === 'd' ? `${y.startsWith('dr:') ? drain(y) : NAME[y] || y}, ${fd(x)}` : kind === 'r' ? `${y.startsWith('dr:') ? drain(y) : NAME[y]}, ${fd(x)}` : kind === 'g' ? `ABG ${NAME[z] || 'time'}, ${fd(x)}` : kind === 'm' ? `drug ${G('m', x, 'name')}, ${y.startsWith('x-') ? 'dose' : fld[y] || y}` : kind === 'l' ? `place from ${fd(x)}` : kind === 'x' ? 'deleted' : `${{ s: 'drain', c: 'culture', i: 'report', n: 'plan', h: 'X-ray photo' }[kind]} ${G(kind, x, { s: 'name', c: 'sample', i: 'type', n: 'text', h: 'date' }[kind])}, ${fld[y] || y}`);
 }
 
 // Charts: one line, lowest to highest per day
@@ -238,7 +307,7 @@ function render(top) {
     : `<div class="top"><div><h1>Patient tracker</h1><p id="state">Saved on this device only</p></div></div><nav aria-label="App">${HOME.map(h => `<a href="${h[0]}" ${h[2].includes(v) ? 'aria-current="page"' : ''}>${h[1]}</a>`).join('')}</nav>`;
   $('main').innerHTML = pid ? V[v](pid, d, R.sub) : v === 'list' ? V.list(false) : v === 'archive' ? V.list(true) : V[v]();
   document.querySelectorAll('[data-pre]').forEach(s => s.textContent && (s.textContent = s.dataset.pre + s.textContent));
-  charts(); document.querySelectorAll('.scroll').forEach(x => x.scrollLeft = x.scrollWidth);
+  charts(); pictures(); document.querySelectorAll('.scroll').forEach(x => x.scrollLeft = x.scrollWidth);
   if (v === 'move') storage();
   if (top) scrollTo(0, 0);
 }
@@ -246,14 +315,33 @@ const again = id => { const y = scrollY; render(); scrollTo(0, y); if (id) $(id)
 async function storage() { let ok = false; try { ok = await navigator.storage.persisted() || await navigator.storage.persist(); } catch {} if ($('keep')) $('keep').textContent = ok ? 'Lasting storage is on. The browser will not clear the records by itself.' : 'Lasting storage is not on. The browser could clear the records if space runs low. Install the app, open it from its icon, and keep backups.'; }
 let tid; function say(t, undo) { const s = $('say'); s.textContent = t; if (undo) { const b = document.createElement('button'); b.textContent = 'Undo'; b.onclick = () => { undo(); s.textContent = ''; again(); }; s.append(b); } clearTimeout(tid); tid = setTimeout(() => s.textContent = '', undo ? 7000 : 3000); }
 function ask(t, text, yes, run) { const d = $('dlg'); d.innerHTML = `<h3>${E(t)}</h3><p>${E(text)}</p><div class="acts"><button data-x="1" class="bad">${E(yes)}</button><button data-x="">Cancel</button></div>`; d.onclick = e => { const b = e.target.closest('button'); if (!b) return; d.close(); if (b.dataset.x) run(); }; d.showModal(); }
+function askTime(title, t, run) { const d = $('dlg'); d.innerHTML = `<h3>${title}</h3><label>Time<input type="time" id="newt" value="${t}"></label><div class="acts"><button class="pri" data-x="1">Save</button><button data-x="">Cancel</button></div>`; d.onclick = e => { const b = e.target.closest('button'); if (!b) return; const v = $('newt').value; if (b.dataset.x && !v) return $('newt').focus(); d.close(); if (b.dataset.x) run(v); }; d.showModal(); }
+// Give every value of one entry another time.
+function moveTime(t, n) {
+  const pid = R.pid, d = R.day, i = idx(pid); if (n === t) return;
+  if (times(pid, d).includes(n)) return say(`There is already an entry at ${n}`);
+  if (d === today() && n > hm(new Date())) return say('That time has not come yet');
+  for (const f in i.R[d] || {}) if (!isDr(f)) for (const r of reads(pid, d, f)) if (r.at === t) { if (r.rid === 'd') { save(P('r', d, f, newId()), { x: r.x, at: n }); save(P('d', d, f), ''); } else save(P('r', d, f, r.rid), { ...get(P('r', d, f, r.rid)), at: n }); }
+  for (const D of [add(d, -1), d]) for (const f in i.R[D] || {}) if (isDr(f)) for (const r of reads(pid, D, f)) if (r.on === d && r.at === t) save(P('r', D, f, r.rid), { ...get(P('r', D, f, r.rid)), at: n });
+  for (const g of abgs(pid, d)) if ((g.at || '') === t) save(P('g', d, g.rid, 'at'), n);
+  st.ent = { pid, d, t: n, made: 0 }; st.dd = null; again(); say(`Time is now ${n}`);
+}
 const P = (...a) => `P/${R.pid}/${a.join('/')}`;
 const gone = (k, t) => { save(k + '/del', true); again(); say(t, () => save(k + '/del', false)); };
 
 const act = {
   chip(b) { const { id, key, v } = b.dataset, x = b.getAttribute('aria-pressed') === 'true' ? '' : v; if (key) save(key, x); else st.nw[id] = x; if (id === 'loc') $('locbox').hidden = x !== 'Other'; for (const c of b.parentNode.children) c.setAttribute('aria-pressed', c.dataset.v === x); },
   delloc(b) { const k = b.dataset.k0, old = get(k); save(k, { ...old, loc: '' }); again(); say('Place removed', () => save(k, old)); },
-  reading(b) { const id = b.dataset.id, d = R.day, base = P('r', d, id); if (!C.has(base + '/0')) { $('i-' + base + '/0-x').focus(); return say('Enter the first result, then add another'); } const rid = newId(); st.fresh = rid; save(`${base}/${rid}`, { x: '', at: d === today() ? hm(new Date()) : '' }); again(`i-${base}/${rid}-x`); },
-  abg() { const d = R.day, rid = newId(); if (!(idx(R.pid).G[d] || []).length) return say('Enter the first ABG, then add another'); save(P('g', d, rid, 'at'), d === today() ? hm(new Date()) : '00:00'); again(`i-${P('g', d, rid, 'ph')}`); },
+  ent(b) { st.ent = { pid: R.pid, d: R.day, t: b.dataset.v, made: 0 }; st.dd = null; again(); },
+  newent() { if (R.day !== today()) return askTime('New entry', '', t => { act.ent({ dataset: { v: t } }); }); st.ent = { pid: R.pid, d: R.day, t: hm(new Date()), made: Date.now() }; st.dd = null; again(); },
+  settime() { const t = entry(R.pid, R.day); askTime(t ? 'Change the time' : 'Set the time', t, n => moveTime(t, n)); },
+  dday(b) {
+    const pid = R.pid, d = R.day, t = entry(pid, d), D = b.dataset.v, from = drainFor(pid, d, t); if (D === from) return;
+    for (const f of Object.keys(idx(pid).R[from] || {}).filter(isDr)) for (const r of reads(pid, from, f)) if (r.on === d && r.at === t) { save(P('r', D, f, newId()), { x: r.x, at: t, on: d }); save(P('r', from, f, r.rid), { x: '', at: t, on: d }); }
+    st.dd = { k: pid + d + t, v: D }; again();
+  },
+  delphoto: b => gone(P('h', b.dataset.id), 'Photo removed'),
+  photo(b) { const d = $('dlg'); d.className = 'big-ph'; d.innerHTML = `<div class="acts"><button data-x="">Close</button><span class="u">Tap the picture to make it larger</span></div><div class="zoom"><img data-ph="${E(get(P('h', b.dataset.id, 'img')))}" alt="X-ray"></div>`; d.onclick = e => { if (e.target.closest('button')) d.close(); else if (e.target.tagName === 'IMG') e.target.classList.toggle('full'); }; d.onclose = () => { d.className = ''; d.innerHTML = ''; d.onclose = null; }; d.showModal(); pictures(); },
   same(b) { const k = P('d', R.day, b.dataset.id); save(k, show(R.pid, b.dataset.from, b.dataset.id)); $('i-' + k).value = get(k); say('Kept from ' + fd(b.dataset.from)); },
   delplan: b => gone(P('n', b.dataset.id), 'Plan item deleted'), delitem: b => gone(P(b.dataset.id), 'Removed'), deldrug: b => { st.open = ''; gone(P('m', b.dataset.id), 'Drug removed'); },
   delx(b) { const k = b.dataset.k0, old = get(k); save(k, { ...old, gone: '1' }); again(); say('Entry removed', () => save(k, { ...old, gone: '' })); },
@@ -261,19 +349,19 @@ const act = {
   stop(b) { const k = P('m', b.dataset.id, 'stop'); save(k, today()); again(); say('Stopped today', () => save(k, '')); }, again(b) { save(P('m', b.dataset.id, 'stop'), ''); again(); },
   culture() { const id = newId(); save(P('c', id, 'date'), today()); save(P('c', id, 'status'), 'Sent'); again(`i-${P('c', id, 'sample')}`); }, report() { const id = newId(); save(P('i', id, 'date'), today()); again(`i-${P('i', id, 'type')}`); },
   restore() { save(P('f', 'left'), ''); again(); say('Moved back to patients'); },
-  erase() { const pid = R.pid; ask('Delete for good?', `${pf(pid, 'name')} and every entry will be removed from this device. This cannot be undone. Files you saved earlier still contain this patient until you delete them.`, 'Delete for good', async () => { Store.purge(pid); Store.set(`P/${pid}/x`, true); await Store.flush(); location.hash = '#/archive'; say('Deleted'); }); },
+  erase() { const pid = R.pid; ask('Delete for good?', `${pf(pid, 'name')} and every entry will be removed from this device. This cannot be undone. Files you saved earlier still contain this patient until you delete them.`, 'Delete for good', async () => { Store.purge(pid); Store.set(`P/${pid}/x`, true); await Store.flush(); await Store.sweep().catch(() => {}); location.hash = '#/archive'; say('Deleted'); }); },
   async save() {
     try {
-      const text = await Store.makeFile(/Android/i.test(navigator.userAgent) ? 'phone' : 'computer'), a = document.createElement('a'), d = new Date();
-      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = `tracker-${/Android/i.test(navigator.userAgent) ? 'phone' : 'computer'}-${iso(d)}-${hm(d).replace(':', '')}.json`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      again(); say('File sent to Downloads. Check that it is there.');
+      const file = await Store.makeFile(/Android/i.test(navigator.userAgent) ? 'phone' : 'computer'), a = document.createElement('a'), d = new Date();
+      a.href = URL.createObjectURL(file); a.download = `tracker-${/Android/i.test(navigator.userAgent) ? 'phone' : 'computer'}-${iso(d)}-${hm(d).replace(':', '')}.json`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      again(); say(`File sent to Downloads (${file.size < 1e6 ? 'under 1' : Math.round(file.size / 1e6)} MB). Check that it is there.`);
     } catch { say('The file could not be made. Try again.'); }
   },
   async copied() { await Store.meta({ copied: M.savedN }); again(); say('Noted'); },
   cancel() { st.imp = null; render(1); }, pick(b) { st.imp.pick[st.imp.plan.clash[b.dataset.i].k] = b.dataset.v; again(); }, pdel(b) { st.imp.del[b.dataset.id] = b.dataset.v === 'true'; again(); },
   newest() { for (const c of st.imp.plan.clash) st.imp.pick[c.k] ??= c.r.t > c.l.t ? 'r' : 'l'; again(); },
   async apply(b) {
-    b.disabled = true; const { f, plan, pick, del } = st.imp, n = plan.take.length, ok = await Store.receive(f, plan, pick, del); cache = {};
+    b.disabled = true; const { f, plan, pick, del } = st.imp, n = plan.take.length, ok = await Store.receive(f, plan, pick, del).catch(() => null); cache = {}; if (ok === null) { again(); return say('Nothing was added. The photos could not be saved, so free some space and try again.'); }
     const names = [...patients(false), ...patients(true)].map(p => pf(p, 'name').trim().toLowerCase().replace(/\s+/g, ' ')), twins = [...new Set(names.filter((x, i) => names.indexOf(x) !== i))];
     st.imp = { twins }; render(1); say(ok ? `Added from the file: ${n}.` : 'Not saved yet. See the message at the top.');
   }
@@ -295,8 +383,11 @@ function events() {
   const typed = e => {
     const t = e.target, { k, o, fd: f, done } = t.dataset;
     if (k) {
-      const old = get(k), v = o ? { ...(old || {}), [o]: t.value } : t.value; if (!(o && !old && !t.value)) save(k, v);
-      if (f) { const g = fl(R.pid, R.day, f); document.querySelectorAll(`[data-mark="${f}"]`).forEach(s => { s.className = 'f ' + g; s.textContent = (WORD[g] && s.dataset.pre || '') + WORD[g]; }); }
+      const { at, on } = t.dataset, old = get(k) || null, v = o ? { ...(old || {}), [o]: t.value, ...(at !== undefined && !old?.at ? { at } : {}), ...(on ? { on } : {}) } : t.value; if (!(o && !old && !t.value)) save(k, v);
+      if (k.split('/')[2] === 'g' && at && t.value) { const a = k.slice(0, k.lastIndexOf('/')) + '/at'; if (!get(a)) save(a, at); }
+      if (f && on) { const s = t.nextElementSibling, x = k.split('/'); if (s) s.textContent = drainNote(R.pid, x[3], f, on, at, t.value); }
+      else if (f && at !== undefined) { const g = fl1(f, t.value), s = t.nextElementSibling; if (s) { s.className = 'f ' + g; s.textContent = WORD[g]; } }
+      else if (f) { const g = fl(R.pid, R.day, f); document.querySelectorAll(`[data-mark="${f}"]`).forEach(s => { s.className = 'f ' + g; s.textContent = (WORD[g] && s.dataset.pre || '') + WORD[g]; }); }
       if (k.startsWith('L/')) document.querySelector(`[data-lim="${k.slice(2)}"]`).textContent = limBad(k.slice(2));
     } else if (done) { save(P('n', done, 'done'), t.checked ? today() : ''); }
     else if (t.id === 'q') { st.q = t.value; again('q'); const q = $('q'); q.setSelectionRange(q.value.length, q.value.length); }
@@ -308,12 +399,19 @@ function events() {
     if (t.id === 'pick') typed(e);
     if (t.tagName === 'SELECT' && t.dataset.k) typed(e);
     if (t.id === 'dn') { const m = [...I.keys()].flatMap(p => items(p, 'm')).reverse().find(x => x.name === t.value); if (m?.group) $('dg').value = m.group; }
-    if (t.id === 'file' && t.files[0]) { const r = await Store.readFile(await t.files[0].text()); st.imp = r.error ? r : { ...r, pick: {}, del: {} }; render(1); }
+    if (t.id === 'xray' && t.files[0]) {
+      const f = t.files[0], d = R.day, pid = R.pid, at = entry(pid, d); say('Saving the photo…');
+      try { const img = await Store.addPhoto(await shrink(f)), p = `P/${pid}/h/${newId()}/`; save(p + 'date', d); save(p + 'at', at); save(p + 'img', img); if (R.pid === pid && R.v === 'enter') again(); say(await Store.flush() ? 'X-ray photo saved' : 'Not saved yet. See the message at the top.'); } catch { say('This photo could not be read or saved. Nothing was added.'); }
+    }
+    if (t.id === 'file' && t.files[0]) { const r = await Store.readFile(await t.files[0].text()); t.value = ''; st.imp = r.error ? r : { ...r, pick: {}, del: {} }; render(1); }
   });
-  addEventListener('hashchange', () => { st.open = st.chg = st.fresh = ''; st.add = false; if ($('dlg').open) $('dlg').close(); render(1); });
+  addEventListener('hashchange', () => { st.open = st.chg = ''; st.ent = st.dd = null; st.add = false; if ($('dlg').open) $('dlg').close(); render(1); });
   addEventListener('resize', charts);
   let day = today();
-  document.addEventListener('visibilitychange', () => { if (document.hidden) Store.flush(); else if (day !== today()) { day = today(); if (R.v !== 'new') render(); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { Store.flush(); return; }
+    // Coming back much later starts a new entry, so new values do not land under the old time.
+    if (R.v === 'enter' && R.day === today() && st.ent?.made && Date.now() - st.ent.made > 36e5) { st.ent = null; again(); say(`New entry at ${st.ent.t}`); }
+    if (day !== today()) { day = today(); if (R.v !== 'new') render(); } });
   addEventListener('pagehide', () => Store.flush());
   addEventListener('beforeunload', e => { if (Store.busy()) { Store.flush(); e.preventDefault(); } });
 }

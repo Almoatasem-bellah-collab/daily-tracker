@@ -70,7 +70,7 @@ globalThis.Core = (() => {
   function badFile(f) {
     if (!f || f.app !== 'icu-tracker') return 'This is not a file from this app.';
     if (!(f.schema >= 1)) return 'This file has no version number.';
-    if (f.schema > 1) return 'This file comes from a newer version of the app. Update the app on this device first.';
+    if (f.schema > 2) return 'This file comes from a newer version of the app. Update the app on this device first.';
     if (!Array.isArray(f.cells) || typeof f.device !== 'string' || !Number.isFinite(f.n) || !Number.isFinite(f.made)) return 'The file is incomplete.';
     const okV = v => ['string', 'boolean'].includes(typeof v) || (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every(x => typeof x === 'string'));
     const seen = new Set();
@@ -117,5 +117,7 @@ globalThis.Core = (() => {
   const between = (a, b) => Math.round((at(b) - at(a)) / 864e5);
   const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && iso(at(s)) === s;
 
-  return { stamp, edit, compare, join, settle, plan, badFile, pidOf, clean, nums, flag, iso, hm, at, add, between, isDate };
+  // A drain is counted from 8 AM to 8 AM, then emptied. A reading up to 8:00 belongs to the day before.
+  const drainDay = (date, time) => time && time <= '08:00' ? add(date, -1) : date;
+  return { stamp, drainDay, edit, compare, join, settle, plan, badFile, pidOf, clean, nums, flag, iso, hm, at, add, between, isDate };
 })();
