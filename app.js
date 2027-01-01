@@ -164,7 +164,45 @@ async function shrink(file) {
   return new Promise((ok, no) => c.toBlob(x => x ? ok(x) : no(new Error('photo')), 'image/jpeg', .85));
 }
 
+// The patient's status at one saved time, or for the whole day when t is null. Used by the status page, Word and Excel.
+const ld = s => isDate(s) ? `${+s.slice(8)} ${MON[s.slice(5, 7) - 1]} ${s.slice(0, 4)}` : s || '';
+function report(pid, d, t) {
+  const ok = r => t === null || (r.at || '') <= t, blocks = [], miss = [], l = pf(pid, 'left'), lo = locAt(pid, d);
+  const told = (v, f) => v + (WORD[f] ? ' ' + WORD[f] : ''), list = (f, a) => a.map(r => `${told(r.x, fl1(f, r.x))}${r.at ? ` at ${r.at}${r.on && r.on !== d ? ', ' + fd(r.on) : ''}` : ''}`).join('; ');
+  const info = INFO.filter(f => f[0] !== 'name' && (f[0] === 'allergy' || String(pf(pid, f[0])).trim())).map(([f, n, k]) => [n, k === 'date' ? ld(pf(pid, f)) : String(pf(pid, f)).trim() || 'not recorded']);
+  blocks.push({ h: 'Patient', pairs: [['Place', place(lo) || 'not recorded'], ['Operation', pod(pid, d)], ...(l ? [['Archive', `${l.how}, ${ld(l.date)}`]] : []), ...info] });
+  const cols = ['Value', 'Latest', 'Time', 'Earlier this day', 'Before this day'], w = [26, 22, 12, 24, 20], was = (D, f) => { const p = prev(pid, D, f); return p ? `${told(last(pid, p, f), fl1(f, last(pid, p, f)))} (${fd(p)})` : ''; };
+  for (const [h, fs] of groups(pid, d)) {
+    const rows = [], pairs = [], D = h === 'Drains' && t !== null ? drainFor(pid, d, t) : d;
+    for (const [f, n, u] of h === 'Drains' ? drains(pid, D) : fs) {
+      if (isTxt.has(f)) { if (vals(pid, d, f).length) pairs.push([n, show(pid, d, f)]); else if (!BLD.some(x => x[0] === f) && f !== 'ev') miss.push(n); continue; }
+      const many = isTimed.has(f) || isAbg.has(f) || isDr(f), a = isAbg.has(f) ? abgs(pid, d).map(s => ({ x: s[f] || '', at: s.at || '' })).filter(r => r.x.trim() && ok(r)) : isDr(f) ? reads(pid, D, f).filter(r => t === null || tk(r) <= d + t) : many ? reads(pid, d, f).filter(ok) : vals(pid, D, f).map(x => ({ x, at: '' }));
+      const now = a.pop(), b = was(D, f), un = unit(f) || u || ''; if (!now) miss.push(n);
+      if (now || b) rows.push([n + (un ? `, ${un}` : ''), now ? told(now.x, fl1(f, now.x)) : 'not recorded', now ? now.at ? now.at + (now.on && now.on !== D ? ', ' + fd(now.on) : '') : many ? 'no time' : 'whole day' : '', list(f, a), b]);
+    }
+    const H = h === 'Drains' ? `Drains counted for ${fd(D)}, 8 AM to 8 AM` : h;
+    if (rows.length) blocks.push({ h: H, cols, w, rows }); if (pairs.length) blocks.push({ h: rows.length ? h + ' notes' : H, pairs });
+  }
+  const dr = drugs(pid).map(m => ({ m, x: m.x.filter(x => x.date < d || (x.date === d && (t === null || (x.time || '') <= t))) })).filter(({ m, x }) => x.length && (!m.stop || m.stop >= d)).map(({ m, x }) => { const n = x[x.length - 1]; return { g: GROUPS.indexOf(m.group || 'Others'), r: [m.name, n.dose || 'dose not recorded', n.freq || '', `${m.group || 'Others'}${m.stop === d ? ', stopped this day' : ''}`, `${ld(m.start)}${x.length > 1 ? `, last change ${fd(n.date)}${n.time ? ' ' + n.time : ''}` : ''}`] }; }).sort((a, b) => a.g - b.g);
+  if (dr.length) blocks.push({ h: 'Drugs', cols: ['Drug', 'Dose or rate', 'How often', 'Group', 'Since'], w: [26, 20, 14, 20, 24], rows: dr.map(x => x.r) });
+  const pl = plans(pid, d); if (pl.length) blocks.push({ h: 'Plan', pairs: pl.map(n => [n.done && n.done <= d ? 'Done' : 'Open', `${n.text} (since ${fd(n.since)})`]) });
+  const cu = items(pid, 'c').filter(c => c.sample && (c.date || '') <= d); if (cu.length) blocks.push({ h: 'Cultures', pairs: cu.map(c => [c.sample, `Sent ${ld(c.date)}. ${c.status === 'Result received' && (c.rdate || '') <= d ? c.result || 'Result received' : 'Waiting for the result.'}`]) });
+  const im = items(pid, 'i').filter(i => i.type && (i.date || '') <= d).sort((a, b) => a.date < b.date ? 1 : -1); if (im.length) blocks.push({ h: 'Radiology and echo reports', pairs: im.map(i => [`${i.type}, ${ld(i.date)}`, i.text || 'No text']) });
+  const ph = (idx(pid).X[d] || []).filter(ok); if (ph.length) blocks.push({ h: 'X-ray', photos: ph.map(p => ({ img: p.img, text: `${ld(p.date)}${p.at ? ', ' + p.at : ''}${p.note ? '. ' + p.note : ''}` })) });
+  if (miss.length) blocks.push({ h: 'Not recorded', pairs: [[fd(d), miss.join('; ')]] });
+  return { title: pf(pid, 'name'), sub: `Patient status, ${ld(d)}${t === null ? ', whole day' : t ? ` at ${t}` : ', values saved without a time'}`, foot: `Made ${ld(today())} at ${hm(new Date())}. High and Low follow the limits set in the app. A value without limits is not checked.`, blocks };
+}
+const printAt = s => /^\d{4}$/.test(s) ? `${s.slice(0, 2)}:${s.slice(2)}` : s === 'none' ? '' : null;
+const printUrl = (pid, d, t) => url('p', pid, 'print', d, t === null ? 'day' : t ? t.replace(':', '') : 'none');
+
 const V = {
+  print(pid, d0) {
+    const all = idx(pid).dates.filter(x => x <= today()), d = R.day = d0 || (all.includes(today()) ? today() : all[all.length - 1] || today()), t = printAt(R.t), r = report(pid, d, t), ts = times(pid, d);
+    return `<div class="noprint"><h2>Print, Word or Excel</h2>${dateBar(pid, 'print', d)}<div class="pick" role="group" aria-label="Status at"><b>Status at</b><div class="chips">${[null, ...new Set([...ts, ...(t === null ? [] : [t])])].sort((a, b) => a === null ? -1 : b === null ? 1 : a < b ? -1 : 1).map(x => `<a class="btn" href="${printUrl(pid, d, x)}" ${x === t ? 'aria-current="true"' : ''}>${x === null ? 'Whole day' : x || 'No time'}</a>`).join('')}</div></div>
+      <div class="acts"><button class="pri" data-a="print">Print or PDF</button><button data-a="word">Word</button><button data-a="excel">Excel</button></div><p class="note">For a PDF, tap Print or PDF and choose Save as PDF as the printer. The file holds the patient's full name and has no password. Notes written once a day, and the patient details, are shown as they are now.</p></div>
+      <div class="rep"><h2 dir="auto">${E(r.title)}</h2><p class="note">${E(r.sub)}</p>${r.blocks.map(b => `<section ${(b.pairs || b.rows || []).length < 9 && !b.photos ? 'class="keep"' : ''}><h3>${E(b.h)}</h3>${b.pairs ? `<table>${b.pairs.map(([a, v]) => `<tr><th dir="auto">${E(a)}</th><td dir="auto">${E(v)}</td></tr>`).join('')}</table>` : ''}${b.rows ? `<div class="scroll"><table class="vals"><thead><tr>${b.cols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${b.rows.map(x => `<tr>${x.map((v, i) => i ? `<td dir="auto">${E(v)}</td>` : `<th dir="auto">${E(v)}</th>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}${(b.photos || []).map(p => `<figure><img data-ph="${E(p.img)}" alt="X-ray"><figcaption dir="auto">${E(p.text)}</figcaption></figure>`).join('')}</section>`).join('')}<p class="note">${E(r.foot)}</p></div>`;
+  },
+
   list(arch) {
     const ps = patients(arch).filter(p => pf(p, 'name').toLowerCase().includes(st.q.toLowerCase())), w = Store.waiting(), days = w ? between(iso(new Date(w)), today()) : 0;
     let note = '';
@@ -199,7 +237,7 @@ const V = {
     const one = f => isTxt.has(f[0]) ? long(f) : isTimed.has(f[0]) ? timed(f) : daily(f);
     return `<h2>Enter ${rel(d)}</h2>${dateBar(pid, 'enter', d)}<div class="pick" role="group" aria-label="Entry time"><b>Time</b><div class="chips">${[...new Set([...ts, t])].sort().map(x => `<button data-a="ent" data-v="${x}" aria-pressed="${x === t}">${x || 'No time'}</button>`).join('')}<button data-a="newent">+ New time</button></div></div>
     <p class="note">${ts.includes(t) ? `Changing the entry of <b>${t || 'no time'}</b>.` : `New entry${t ? ` at <b>${t}</b>` : ''}. It is saved as you type.`} <button class="lnk" data-a="settime">${t ? 'Change time' : 'Set the time'}</button></p>
-    <p class="note"><b dir="auto">${E(place(locAt(pid, d))) || 'Place not recorded'}</b>${full(pid, d) ? '' : ': vitals, labs, drains and plan'}. <a href="${url('p', pid, 'details')}">Change place</a></p><p class="note">The middle column is the last value before this one.</p>${groups(pid, d).map(([h, fs]) => h === 'Drains' ? (drains(pid, dd).length ? `<section><h3>Drains</h3>${drainBox()}</section>` : '') : fs.length ? `<section><h3>${h}</h3>${h === 'ABG' ? abg() : fs.map(one).join('')}</section>` : '').join('')}${photoBox(pid, d, true)}${planBox(pid, d)}<div class="acts"><a class="btn pri" href="${url('p', pid, 'review', d)}">Review this day</a></div>`;
+    <p class="note"><b dir="auto">${E(place(locAt(pid, d))) || 'Place not recorded'}</b>${full(pid, d) ? '' : ': vitals, labs, drains and plan'}. <a href="${url('p', pid, 'details')}">Change place</a></p><p class="note">The middle column is the last value before this one.</p>${groups(pid, d).map(([h, fs]) => h === 'Drains' ? (drains(pid, dd).length ? `<section><h3>Drains</h3>${drainBox()}</section>` : '') : fs.length ? `<section><h3>${h}</h3>${h === 'ABG' ? abg() : fs.map(one).join('')}</section>` : '').join('')}${photoBox(pid, d, true)}${planBox(pid, d)}<div class="acts"><a class="btn pri" href="${url('p', pid, 'review', d)}">Review this day</a><a class="btn" href="${printUrl(pid, d, t)}">Print, Word or Excel</a></div>`;
   },
 
   review(pid, d0, sub = 'now') {
@@ -207,6 +245,7 @@ const V = {
     const seg = `<div class="seg">${[['now', 'What needs attention'], ['days', 'Days side by side'], ['charts', 'Trend charts']].map(s => `<a class="btn" href="${url('p', pid, 'review', d, s[0])}" ${s[0] === sub ? 'aria-current="true"' : ''}>${s[1]}</a>`).join('')}</div>`;
     const bar = dateBar(pid, 'review', d, sub), late = d !== today() && !all.includes(today()) ? `<div class="box">Nothing is entered for today. This is ${rel(d)}.<div class="acts"><a class="btn pri" href="${url('p', pid, 'enter', today())}">Enter today</a></div></div>` : '';
     if (!all.length) return `<h2>Review</h2><p class="note">Nothing entered yet.</p><div class="acts"><a class="btn pri" href="${url('p', pid, 'enter', today())}">Enter today</a></div>${planBox(pid, today())}`;
+    const out1 = `<div class="acts"><a class="btn" href="${printUrl(pid, d, null)}">Print, Word or Excel</a></div>`;
     if (sub === 'days') {
       const ds = Array.from({ length: 4 }, (_, i) => add(d, i - 3));
       const fs = new Map(); for (const x of ds) for (const [t, a] of groups(pid, x)) { if (!fs.has(t)) fs.set(t, new Map()); for (const f of a) fs.get(t).set(f[0], f); }
@@ -226,7 +265,7 @@ const V = {
     const drLine = (D, f) => reads(pid, D, f).map(r => `${E(r.x)} <span class="u">${r.at}${r.on && r.on !== D ? ', ' + fd(r.on) : ''}</span>`).join(', ') || cell(pid, D, f);
     const drs = [d, add(d, -1)].flatMap(D => drains(pid, D).filter(f => vals(pid, D, f[0]).length).map(f => `<li><b>${E(f[1])}, ${fd(D)}:</b> ${drLine(D, f[0])}</li>`)), drSec = drs.length ? `<section><h3>Drains, ml</h3><ul>${drs.join('')}</ul></section>` : '';
     const sec = (t, a) => `<section><h3>${t}</h3><ul>${a.join('') || '<li>None</li>'}</ul></section>`;
-    return `${seg}<h2>${rel(d)}</h2>${bar}${late}${all.includes(d) ? '' : '<div class="box">Nothing is entered for this day.</div>'}<div class="two"><section><h3>Outside your limits</h3><ul>${out.map(row).join('') || (none.length ? '' : `<li>${LIMF.some(H) ? 'None' : 'No values entered'}</li>`)}${none.length ? `<li><b>No limits set, so not checked:</b> ${none.map(f => `${f[1]} ${E(show(pid, d, f[0]))}`).join('; ')}<br><a href="#/limits">Set limits</a></li>` : ''}</ul></section>${back.length ? sec('Back inside your limits', back.map(row)) : ''}${drSec}${(idx(pid).X[d] || []).length ? `<section><h3>X-ray</h3>${photos(idx(pid).X[d])}</section>` : ''}${planBox(pid, d)}${sec('Findings that changed', fx.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span><br><span class="u" dir="auto">${was(f)}</span></li>`))}${sec('Drugs changed this day or the day before', dc.map(x => `<li>${E(x.t)} <span class="u">${fd(x.d)}</span></li>`))}${once.length ? sec('Events and blood products', once.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span></li>`)) : ''}${cu.length ? sec('Cultures', cu.map(c => `<li><b>${E(c.sample)}:</b> ${c.status === 'Result received' ? 'result received' : 'waiting for the result'} <span class="u">sent ${fd(c.date)}</span>${c.result ? `<br><span dir="auto">${E(c.result)}</span>` : ''}</li>`)) : ''}${im.length ? sec('Recent reports', im.map(i => `<li><b>${E(i.type)}</b> <span class="u">${fd(i.date)}</span><br><span dir="auto">${E(i.text)}</span></li>`)) : ''}<section><h3>Not recorded this day</h3><p>${E(miss.map(f => f[1]).join('; ')) || 'Nothing missing'}</p></section></div>`;
+    return `${seg}<h2>${rel(d)}</h2>${bar}${out1}${late}${all.includes(d) ? '' : '<div class="box">Nothing is entered for this day.</div>'}<div class="two"><section><h3>Outside your limits</h3><ul>${out.map(row).join('') || (none.length ? '' : `<li>${LIMF.some(H) ? 'None' : 'No values entered'}</li>`)}${none.length ? `<li><b>No limits set, so not checked:</b> ${none.map(f => `${f[1]} ${E(show(pid, d, f[0]))}`).join('; ')}<br><a href="#/limits">Set limits</a></li>` : ''}</ul></section>${back.length ? sec('Back inside your limits', back.map(row)) : ''}${drSec}${(idx(pid).X[d] || []).length ? `<section><h3>X-ray</h3>${photos(idx(pid).X[d])}</section>` : ''}${planBox(pid, d)}${sec('Findings that changed', fx.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span><br><span class="u" dir="auto">${was(f)}</span></li>`))}${sec('Drugs changed this day or the day before', dc.map(x => `<li>${E(x.t)} <span class="u">${fd(x.d)}</span></li>`))}${once.length ? sec('Events and blood products', once.map(f => `<li><b>${f[1]}:</b> <span dir="auto">${E(show(pid, d, f[0]))}</span></li>`)) : ''}${cu.length ? sec('Cultures', cu.map(c => `<li><b>${E(c.sample)}:</b> ${c.status === 'Result received' ? 'result received' : 'waiting for the result'} <span class="u">sent ${fd(c.date)}</span>${c.result ? `<br><span dir="auto">${E(c.result)}</span>` : ''}</li>`)) : ''}${im.length ? sec('Recent reports', im.map(i => `<li><b>${E(i.type)}</b> <span class="u">${fd(i.date)}</span><br><span dir="auto">${E(i.text)}</span></li>`)) : ''}<section><h3>Not recorded this day</h3><p>${E(miss.map(f => f[1]).join('; ')) || 'Nothing missing'}</p></section></div>`;
   },
 
   drugs(pid) {
@@ -269,7 +308,7 @@ const V = {
     <section><h3>This device</h3><p id="off">${OFF[offline]}</p><p id="keep">Checking storage…</p><p class="u">App version ${VERSION}. Patient data is never sent anywhere by this app.</p></section>`;
   }
 };
-const VERSION = '1.5 test';
+const VERSION = '1.6 test';
 let offline = 'wait';
 const OFF = { wait: 'Getting ready to work without internet…', yes: 'Ready to work without internet.', no: 'Not ready to work without internet. Connect, close the app and open it again.' };
 function setOffline(s) { offline = s; if ($('off')) $('off').textContent = OFF[s]; if ($('offbox')) $('offbox').hidden = s !== 'no'; }
@@ -299,17 +338,17 @@ function charts() {
 const TABS = [['review', 'Review'], ['enter', 'Enter'], ['drugs', 'Drugs'], ['details', 'Details']], HOME = [['#/', 'Patients', ['list', 'archive', 'new']], ['#/limits', 'Limits', ['limits']], ['#/move', 'Move data', ['move']]];
 function route() {
   const a = location.hash.replace(/^#\/?/, '').split('/');
-  if (a[0] === 'p' && I.has(a[1]) && get(`P/${a[1]}/x`) !== true) return { v: TABS.some(t => t[0] === a[2]) ? a[2] : 'review', pid: a[1], d: isDate(a[3]) && a[3] <= today() ? a[3] : '', sub: ['now', 'days', 'charts'].includes(a[4]) ? a[4] : 'now' };
+  if (a[0] === 'p' && I.has(a[1]) && get(`P/${a[1]}/x`) !== true) return { v: a[2] === 'print' || TABS.some(t => t[0] === a[2]) ? a[2] : 'review', t: a[4] || '', pid: a[1], d: isDate(a[3]) && a[3] <= today() ? a[3] : '', sub: ['now', 'days', 'charts'].includes(a[4]) ? a[4] : 'now' };
   return { v: ['archive', 'new', 'limits', 'move'].includes(a[0]) ? a[0] : 'list' };
 }
 function render(top) {
-  cache = {}; R = route();
+  cache = {}; R = route(); document.title = 'Patient tracker';
   const { v, pid } = R, d = R.d || (v === 'enter' ? today() : ''); R.day = d;
   $('head').innerHTML = pid ? `<div class="top"><div><h1 dir="auto">${E(pf(pid, 'name'))}</h1><p>${E([place(locAt(pid, today())), pod(pid, today()), pf(pid, 'dx')].filter(Boolean).join('. '))}<br><b>Allergies:</b> <span dir="auto">${E(pf(pid, 'allergy').trim()) || 'not recorded'}</span></p></div><a class="btn" href="${pf(pid, 'left') ? '#/archive' : '#/'}">Patients</a></div><nav aria-label="Patient">${TABS.map(t => `<a href="${url('p', pid, t[0], ['review', 'enter'].includes(t[0]) && R.d ? R.d : '')}" ${t[0] === v ? 'aria-current="page"' : ''}>${t[1]}</a>`).join('')}</nav>`
     : `<div class="top"><div><h1>Patient tracker</h1><p id="state">Saved on this device only</p></div></div><nav aria-label="App">${HOME.map(h => `<a href="${h[0]}" ${h[2].includes(v) ? 'aria-current="page"' : ''}>${h[1]}</a>`).join('')}</nav>`;
   $('main').innerHTML = pid ? V[v](pid, d, R.sub) : v === 'list' ? V.list(false) : v === 'archive' ? V.list(true) : V[v]();
   document.querySelectorAll('[data-pre]').forEach(s => s.textContent && (s.textContent = s.dataset.pre + s.textContent));
-  charts(); pictures(); document.querySelectorAll('.scroll').forEach(x => x.scrollLeft = x.scrollWidth);
+  charts(); pictures(); document.querySelectorAll('main > .scroll').forEach(x => x.scrollLeft = x.scrollWidth);
   if (v === 'move') storage();
   if (top) scrollTo(0, 0);
 }
@@ -328,12 +367,27 @@ function moveTime(t, n) {
   for (const g of abgs(pid, d)) if ((g.at || '') === t) save(P('g', d, g.rid, 'at'), n);
   st.ent = { pid, d, t: n, made: 0 }; st.dd = null; again(); say(`Time is now ${n}`);
 }
+const fileName = (pid, d, t) => `${pf(pid, 'name').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 60)} ${d}${t ? ' ' + t.replace(':', '') : ''}`;
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+async function made(b, kind) {
+  const pid = R.pid, d = R.day, t = printAt(R.t); b.disabled = true;
+  try {
+    const r = report(pid, d, t); for (const x of r.blocks) if (x.photos && kind === 'docx') x.photos = (await Promise.all(x.photos.map(async p => ({ ...p, blob: await Store.photo(p.img) })))).filter(p => p.blob);
+    download(kind === 'docx' ? await Export.word(r) : Export.excel(r), `${fileName(pid, d, t)}.${kind}`); say('File sent to Downloads');
+  } catch { say('The file could not be made. Try again.'); }
+  b.disabled = false;
+}
 const P = (...a) => `P/${R.pid}/${a.join('/')}`;
 const gone = (k, t) => { save(k + '/del', true); again(); say(t, () => save(k + '/del', false)); };
 
 const act = {
   chip(b) { const { id, key, v } = b.dataset, x = b.getAttribute('aria-pressed') === 'true' ? '' : v; if (key) save(key, x); else st.nw[id] = x; if (id === 'loc') $('locbox').hidden = x !== 'Other'; for (const c of b.parentNode.children) c.setAttribute('aria-pressed', c.dataset.v === x); },
   delloc(b) { const k = b.dataset.k0, old = get(k); save(k, { ...old, loc: '' }); again(); say('Place removed', () => save(k, old)); },
+  async print() {
+    await Promise.all([...document.querySelectorAll('.rep img')].map(i => i.src ? i.decode().catch(() => {}) : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 4000); })));
+    const old = document.title; document.title = fileName(R.pid, R.day, printAt(R.t)); addEventListener('afterprint', () => document.title = old, { once: true }); print();
+  },
+  word: b => made(b, 'docx'), excel: b => made(b, 'xlsx'),
   ent(b) { st.ent = { pid: R.pid, d: R.day, t: b.dataset.v, made: 0 }; st.dd = null; again(); },
   newent() { if (R.day !== today()) return askTime('New entry', '', t => { act.ent({ dataset: { v: t } }); }); st.ent = { pid: R.pid, d: R.day, t: hm(new Date()), made: Date.now() }; st.dd = null; again(); },
   settime() { const t = entry(R.pid, R.day); askTime(t ? 'Change the time' : 'Set the time', t, n => moveTime(t, n)); },
